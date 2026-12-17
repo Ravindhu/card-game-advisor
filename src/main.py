@@ -1,8 +1,18 @@
-"""FastAPI entrypoint for the card game advisor.
+"""FastAPI entrypoint and live advisor pipeline for the card game advisor.
 
 Run from the project root:
-    python -m src.main          live mode: phone stream, ADB watchdog, dashboard
+    python -m src.main          live mode: phone stream, detection, belief, solver, Claude
     python -m src.main --demo   demo mode: sample board, solver and Claude states
+
+Live pipeline, per frame:
+1. Poll the newest frame from StreamReader and skip sequences already processed.
+2. Run CardDetector on the frame and feed the ObservedState to StateReconciler.
+3. On LOW_CONFIDENCE, run ClaudeVision in the background. Its readings go back
+   through the reconciler.
+4. On confirmed changes, update the public game state, the voids, and the BeliefState,
+   then push board_state.
+5. On the local player's turn, run the solver in a thread (push solver_top), then ask
+   ClaudeBrain for advice (push claude_advice). A board change cancels stale work.
 """
 
 from __future__ import annotations
@@ -11,26 +21,36 @@ import argparse
 import asyncio
 import logging
 import os
+import random
 import re
 import time
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, AsyncIterator, Optional
 
+import numpy as np
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from src.advisor.claude_brain import AdvisorContext, ClaudeBrain
 from src.capture.adb_watchdog import AdbWatchdog, WatchdogConfig
 from src.capture.stream_reader import StreamConfig, StreamReader
+from src.engine.base_rules import Card, GameState, Phase, RuleSet, TrickEntry, suit_of
+from src.engine.belief_state import BeliefState
+from src.engine.games import get_ruleset
+from src.engine.reconciler import EventType, GameEvent, StateReconciler
 from src.server.ws_manager import (
     CLIENT_MSG_MANUAL_OVERRIDE,
     ConnectionManager,
     register_websocket_route,
 )
+from src.solver.ismcts import DEFAULT_BUDGET_MS, ISMCTSSolver
+from src.vision.claude_vision import ClaudeVision
+from src.vision.detector import CardDetector, ObservedState
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = PROJECT_ROOT / "src" / "server" / "static"
@@ -40,6 +60,8 @@ CARD_PATTERN = re.compile(r"^(10|[2-9JQKA])[SHDC]$")
 OVERRIDE_ACTIONS = ("set", "remove")
 OVERRIDE_ZONES = ("my_hand", "table_cards", "discard_top")
 
+DEFAULT_MY_SEAT = 0
+POLL_INTERVAL_S = 1.0 / 15.0
 STREAM_STALL_S = 2.0
 MONITOR_INTERVAL_S = 2.0
 SHUTDOWN_TIMEOUT_S = 5.0
@@ -60,81 +82,386 @@ class BoardState:
     unseen_count: Optional[int] = None
 
     def to_payload(self) -> dict[str, Any]:
-        return asdict(self)
+        return {
+            "my_hand": list(self.my_hand),
+            "table_cards": list(self.table_cards),
+            "discard_top": self.discard_top,
+            "active_seat": self.active_seat,
+            "is_my_turn": self.is_my_turn,
+            "unseen_count": self.unseen_count,
+        }
 
 
-class AdvisorState:
-    """Holds the current board and applies manual overrides from the dashboard."""
+def board_from_scenario(data: dict[str, Any]) -> BoardState:
+    return BoardState(
+        my_hand=list(data.get("my_hand", [])),
+        table_cards=list(data.get("table_cards", [])),
+        discard_top=data.get("discard_top"),
+        active_seat=data.get("active_seat"),
+        is_my_turn=data.get("is_my_turn"),
+        unseen_count=data.get("unseen_count"),
+    )
 
-    def __init__(self) -> None:
-        self.board = BoardState()
-        self._lock = asyncio.Lock()
-        self._manager: Optional[ConnectionManager] = None
 
-    def bind(self, manager: ConnectionManager) -> None:
+def parse_override(message: dict[str, Any]) -> tuple[str, str, Optional[str]]:
+    action = message.get("action")
+    zone = message.get("zone")
+    if action not in OVERRIDE_ACTIONS or zone not in OVERRIDE_ZONES:
+        raise ValueError("Invalid card override request")
+
+    card: Optional[str] = None
+    raw_card = message.get("card")
+    if raw_card not in (None, ""):
+        card = str(raw_card).strip().upper()
+        if not CARD_PATTERN.match(card):
+            raise ValueError(f"Invalid card: {raw_card}")
+
+    if action == "set" and card is None:
+        raise ValueError("A card is required to set a card")
+    return action, zone, card
+
+
+def apply_override(board: BoardState, action: str, zone: str, card: Optional[str]) -> None:
+    if zone == "discard_top":
+        if action == "set":
+            board.discard_top = card
+        elif card is None or board.discard_top == card:
+            board.discard_top = None
+        return
+
+    target = board.my_hand if zone == "my_hand" else board.table_cards
+    if action == "set":
+        assert card is not None
+        if card not in target:
+            target.append(card)
+        return
+
+    if card is None:
+        target.clear()
+    elif card in target:
+        target.remove(card)
+
+
+def fresh_public_state(ruleset: RuleSet, to_move: int) -> GameState:
+    seats = ruleset.seat_count
+    return GameState(
+        phase=Phase.PLAYING,
+        to_move=to_move,
+        hands=((),) * seats,
+        trick=(),
+        trick_leader=to_move,
+        tricks_taken=(0,) * seats,
+        bids=(None,) * seats,
+        spades_broken=False,
+        round_number=1,
+        cumulative_scores=(0.0,) * seats,
+    )
+
+
+def advance_trick(ruleset: RuleSet, state: GameState, seat: int, card: Card) -> GameState:
+    """Public state after `seat` plays `card`. Hands are not needed for this."""
+    trick = state.trick + (TrickEntry(seat=seat, card=card),)
+    if len(trick) < ruleset.seat_count:
+        return replace(state, trick=trick, to_move=(seat + 1) % ruleset.seat_count)
+
+    trump = getattr(ruleset, "TRUMP", None)
+    winner = ruleset.trick_winner(trick, trump)
+    taken = list(state.tricks_taken)
+    taken[winner] += 1
+    broken = state.spades_broken or (trump is not None and suit_of(card) == trump)
+    return replace(
+        state,
+        trick=(),
+        trick_leader=winner,
+        to_move=winner,
+        tricks_taken=tuple(taken),
+        spades_broken=broken,
+    )
+
+
+async def sleep_or_stop(stop: asyncio.Event, seconds: float) -> bool:
+    """Sleep for `seconds`. Returns True if the stop event was set during the wait."""
+    try:
+        await asyncio.wait_for(stop.wait(), timeout=seconds)
+        return True
+    except asyncio.TimeoutError:
+        return False
+
+
+class LivePipeline:
+    """Turns phone frames into confirmed game state, advice, and dashboard pushes."""
+
+    def __init__(
+        self,
+        manager: ConnectionManager,
+        reader: StreamReader,
+        ruleset: RuleSet,
+        detector: CardDetector,
+        reconciler: StateReconciler,
+        vision: ClaudeVision,
+        brain: ClaudeBrain,
+        solver: ISMCTSSolver,
+        my_seat: int,
+    ) -> None:
         self._manager = manager
+        self._reader = reader
+        self._ruleset = ruleset
+        self._detector = detector
+        self._reconciler = reconciler
+        self._vision = vision
+        self._brain = brain
+        self._solver = solver
+        self._my_seat = my_seat
 
-    @property
-    def manager(self) -> ConnectionManager:
-        if self._manager is None:
-            raise RuntimeError("AdvisorState is not bound to a ConnectionManager")
-        return self._manager
+        self._board = BoardState()
+        self._public = fresh_public_state(ruleset, my_seat)
+        self._played: list[tuple[int, Card]] = []
+        self._voids: dict[int, set[str]] = {}
+        self._lock = asyncio.Lock()
+        self._version = 0
+        self._decision_task: Optional[asyncio.Task[None]] = None
+        self._vision_tasks: set[asyncio.Task[None]] = set()
+        self._last_seq = -1
+        self._last_confirmed: Optional[ObservedState] = None
 
-    async def replace_board(self, data: dict[str, Any]) -> None:
-        async with self._lock:
-            self.board = BoardState(**data)
-            payload = self.board.to_payload()
-        await self.manager.push_board_state(payload)
+    async def run(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            frame = self._reader.latest()
+            if frame is not None and frame.sequence != self._last_seq:
+                self._last_seq = frame.sequence
+                try:
+                    await self._process_frame(frame.image)
+                except Exception:
+                    logger.exception("Frame processing failed")
+            if await sleep_or_stop(stop, POLL_INTERVAL_S):
+                break
+
+    async def shutdown(self) -> None:
+        self._cancel_decision()
+        for task in list(self._vision_tasks):
+            task.cancel()
+        if self._vision_tasks:
+            await asyncio.gather(*self._vision_tasks, return_exceptions=True)
 
     async def handle_client_message(self, message: dict[str, Any]) -> None:
         if message.get("type") != CLIENT_MSG_MANUAL_OVERRIDE:
-            logger.debug("Ignoring unknown client message type %r", message.get("type"))
             return
-
-        action = message.get("action")
-        zone = message.get("zone")
-        raw_card = message.get("card")
-
-        if action not in OVERRIDE_ACTIONS or zone not in OVERRIDE_ZONES:
-            await self.manager.push_status("error", "Invalid card override request")
+        try:
+            action, zone, card = parse_override(message)
+        except ValueError as exc:
+            await self._manager.push_status("error", str(exc))
             return
-
-        card: Optional[str] = None
-        if raw_card not in (None, ""):
-            card = str(raw_card).strip().upper()
-            if not CARD_PATTERN.match(card):
-                await self.manager.push_status("error", f"Invalid card: {raw_card}")
-                return
-
-        if action == "set" and card is None:
-            await self.manager.push_status("error", "A card is required to set a card")
-            return
-
         async with self._lock:
-            self._apply_override(action, zone, card)
-            payload = self.board.to_payload()
+            apply_override(self._board, action, zone, card)
+            await self._refresh()
 
-        logger.info("Manual override: %s %s in %s", action, card or "all", zone)
-        await self.manager.push_board_state(payload)
+    async def _process_frame(self, image: np.ndarray) -> None:
+        ts = int(time.time() * 1000)
+        result = await asyncio.to_thread(self._detector.detect, image, ts)
+        if result.skipped:
+            return
+        async with self._lock:
+            events = self._reconciler.process(result.state)
+            await self._handle_events(events, image)
 
-    def _apply_override(self, action: str, zone: str, card: Optional[str]) -> None:
-        if zone == "discard_top":
-            if action == "set":
-                self.board.discard_top = card
-            elif card is None or self.board.discard_top == card:
-                self.board.discard_top = None
+    async def _vision_read(self, event: GameEvent, image: np.ndarray) -> None:
+        try:
+            reading = await self._vision.handle_event(event, image)
+        except Exception:
+            logger.exception("Claude Vision fallback failed")
+            return
+        if reading is None:
+            return
+        async with self._lock:
+            events = self._reconciler.process(reading.state)
+            await self._handle_events(events, image)
+
+    def _spawn_vision(self, event: GameEvent, image: np.ndarray) -> None:
+        task = asyncio.create_task(self._vision_read(event, image), name="claude-vision")
+        self._vision_tasks.add(task)
+        task.add_done_callback(self._vision_tasks.discard)
+
+    async def _handle_events(self, events: list[GameEvent], image: np.ndarray) -> None:
+        for event in events:
+            if event.type == EventType.CARD_PLAYED:
+                self._on_card_played(event)
+            elif event.type == EventType.TURN_CHANGED:
+                self._on_turn_changed(event)
+            elif event.type in (EventType.STATE_INITIALIZED, EventType.STATE_SNAPPED):
+                self._reset_tracking()
+            elif event.type == EventType.LOW_CONFIDENCE:
+                await self._manager.push_status(
+                    "low_confidence", "Local recognition is unsure; asking Claude Vision"
+                )
+                self._spawn_vision(event, image)
+
+        confirmed = self._reconciler.confirmed_state
+        if confirmed is not None and confirmed is not self._last_confirmed:
+            self._last_confirmed = confirmed
+            self._sync_board(confirmed)
+            await self._refresh()
+
+    def _on_card_played(self, event: GameEvent) -> None:
+        card = str(event.payload["card"])
+        seat = event.payload.get("seat")
+        public = self._public
+        if seat is None:
+            seat = public.to_move
+        if public.to_move != seat:
+            public = replace(public, to_move=seat)
+
+        if any(played_card == card for _, played_card in self._played):
+            logger.warning("Ignoring repeated card play of %s", card)
             return
 
-        target = self.board.my_hand if zone == "my_hand" else self.board.table_cards
-        if action == "set":
-            if card not in target:
-                target.append(card)  # type: ignore[arg-type]
+        next_state = advance_trick(self._ruleset, public, seat, card)
+        inferred = self._ruleset.infer_voids(public, card, next_state)
+        for void_seat, suits in inferred.items():
+            self._voids.setdefault(void_seat, set()).update(suits)
+
+        self._played.append((seat, card))
+        self._public = next_state
+
+        if len(self._played) >= len(self._ruleset.deck()):
+            self._reset_tracking()
+
+    def _on_turn_changed(self, event: GameEvent) -> None:
+        to_seat = event.payload.get("to_seat")
+        if to_seat is not None and self._public.phase == Phase.PLAYING:
+            self._public = replace(self._public, to_move=int(to_seat))
+
+    def _reset_tracking(self) -> None:
+        confirmed = self._reconciler.confirmed_state
+        seat = self._my_seat
+        if confirmed is not None and confirmed.active_seat is not None:
+            seat = confirmed.active_seat
+        self._played = []
+        self._voids = {}
+        self._public = fresh_public_state(self._ruleset, seat)
+
+    def _sync_board(self, confirmed: ObservedState) -> None:
+        self._board = BoardState(
+            my_hand=list(confirmed.my_hand),
+            table_cards=list(confirmed.table_cards),
+            discard_top=confirmed.discard_top,
+            active_seat=confirmed.active_seat,
+            is_my_turn=confirmed.is_my_turn,
+            unseen_count=None,
+        )
+
+    def _build_belief(self) -> BeliefState:
+        public = replace(self._public, to_move=self._my_seat)
+        belief = BeliefState(
+            self._ruleset,
+            self._my_seat,
+            self._board.my_hand,
+            public,
+            self._played,
+        )
+        for seat, suits in self._voids.items():
+            for suit in suits:
+                belief.add_void(seat, suit)
+        return belief
+
+    def _local_hands(self) -> tuple[tuple[Card, ...], ...]:
+        return tuple(
+            tuple(self._board.my_hand) if seat == self._my_seat else ()
+            for seat in range(self._ruleset.seat_count)
+        )
+
+    def _board_payload(self) -> dict[str, Any]:
+        payload = self._board.to_payload()
+        try:
+            payload["unseen_count"] = len(self._build_belief().unseen_cards())
+        except (ValueError, RuntimeError):
+            payload["unseen_count"] = None
+        return payload
+
+    async def _refresh(self) -> None:
+        self._version += 1
+        self._cancel_decision()
+        await self._manager.push_board_state(self._board_payload())
+        if self._board.is_my_turn:
+            self._decision_task = asyncio.create_task(
+                self._decide(self._version), name="decision"
+            )
+
+    def _cancel_decision(self) -> None:
+        task = self._decision_task
+        if task is not None and not task.done():
+            task.cancel()
+        self._decision_task = None
+
+    async def _decide(self, version: int) -> None:
+        try:
+            belief = self._build_belief()
+            local = replace(belief.public_state, hands=self._local_hands())
+            legal = self._ruleset.legal_moves(local)
+        except (ValueError, RuntimeError) as exc:
+            await self._pause(str(exc))
             return
 
-        if card is None:
-            target.clear()
-        elif card in target:
-            target.remove(card)
+        if not legal:
+            return
+
+        try:
+            result = await asyncio.to_thread(self._solver.solve, belief, random.Random())
+        except (ValueError, RuntimeError) as exc:
+            await self._pause(str(exc))
+            return
+
+        if version != self._version:
+            return
+        top3 = result.top_3
+        if not top3:
+            return
+        await self._manager.push_solver_top(top3)
+
+        context = AdvisorContext(
+            game_name=self._ruleset.name,
+            game_phase=self._public.phase.value,
+            my_hand=tuple(self._board.my_hand),
+            table=tuple(self._board.table_cards),
+            discard_top=self._board.discard_top,
+            legal_moves=tuple(legal),
+            solver_top_3=tuple(top3),
+        )
+        advice = await self._brain.advise(context)
+        if version != self._version:
+            return
+        await self._manager.push_claude_advice(advice.to_dict())
+
+    async def _pause(self, reason: str) -> None:
+        logger.warning("Advisor paused: %s", reason)
+        await self._manager.push_status("paused", reason)
+
+
+class DemoBoard:
+    """Board holder for demo mode. Applies manual overrides and pushes sample states."""
+
+    def __init__(self, manager: ConnectionManager) -> None:
+        self._manager = manager
+        self._board = BoardState()
+        self._lock = asyncio.Lock()
+
+    async def replace(self, board: BoardState) -> None:
+        async with self._lock:
+            self._board = board
+            payload = self._board.to_payload()
+        await self._manager.push_board_state(payload)
+
+    async def handle_client_message(self, message: dict[str, Any]) -> None:
+        if message.get("type") != CLIENT_MSG_MANUAL_OVERRIDE:
+            return
+        try:
+            action, zone, card = parse_override(message)
+        except ValueError as exc:
+            await self._manager.push_status("error", str(exc))
+            return
+        async with self._lock:
+            apply_override(self._board, action, zone, card)
+            payload = self._board.to_payload()
+        await self._manager.push_board_state(payload)
 
 
 DEMO_SCENARIOS: list[dict[str, Any]] = [
@@ -202,18 +529,9 @@ DEMO_SCENARIOS: list[dict[str, Any]] = [
 ]
 
 
-async def sleep_or_stop(stop: asyncio.Event, seconds: float) -> bool:
-    """Sleep for `seconds`. Returns True if the stop event was set during the wait."""
-    try:
-        await asyncio.wait_for(stop.wait(), timeout=seconds)
-        return True
-    except asyncio.TimeoutError:
-        return False
-
-
 async def run_demo(
     manager: ConnectionManager,
-    advisor: AdvisorState,
+    demo_board: DemoBoard,
     stop: asyncio.Event,
 ) -> None:
     await manager.push_status("demo", "Showing sample data; no phone is connected")
@@ -222,7 +540,7 @@ async def run_demo(
         scenario = DEMO_SCENARIOS[index % len(DEMO_SCENARIOS)]
         index += 1
 
-        await advisor.replace_board(scenario["board"])
+        await demo_board.replace(board_from_scenario(scenario["board"]))
         if await sleep_or_stop(stop, DEMO_SOLVER_DELAY_S):
             break
 
@@ -262,45 +580,90 @@ async def monitor_stream(
             break
 
 
+class ClientRouter:
+    """Forwards dashboard messages to whichever mode is active."""
+
+    def __init__(self) -> None:
+        self.handler: Optional[Any] = None
+
+    async def __call__(self, message: dict[str, Any]) -> None:
+        if self.handler is not None:
+            await self.handler(message)
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    return int(raw) if raw else default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    return float(raw) if raw else default
+
+
 def create_app(demo: bool) -> FastAPI:
     if not INDEX_PATH.is_file():
         raise RuntimeError(f"Dashboard page not found at {INDEX_PATH}")
 
-    advisor = AdvisorState()
-    manager = ConnectionManager(on_client_message=advisor.handle_client_message)
-    advisor.bind(manager)
+    router = ClientRouter()
+    manager = ConnectionManager(on_client_message=router)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         stop = asyncio.Event()
         tasks: list[asyncio.Task[None]] = []
         reader: Optional[StreamReader] = None
+        pipeline: Optional[LivePipeline] = None
+        vision: Optional[ClaudeVision] = None
+        brain: Optional[ClaudeBrain] = None
 
         if demo:
             logger.info("Starting in demo mode; no phone or stream is used")
+            demo_board = DemoBoard(manager)
+            router.handler = demo_board.handle_client_message
             tasks.append(
-                asyncio.create_task(run_demo(manager, advisor, stop), name="demo-loop")
+                asyncio.create_task(run_demo(manager, demo_board, stop), name="demo-loop")
             )
         else:
+            ruleset = get_ruleset()
+            my_seat = _env_int("MY_SEAT", DEFAULT_MY_SEAT)
+            budget_ms = _env_float("SOLVER_BUDGET_MS", DEFAULT_BUDGET_MS)
+            logger.info("Game: %s, local seat: %d", ruleset.name, my_seat)
+
             reader = StreamReader(StreamConfig.from_env())
             watchdog = AdbWatchdog(
                 WatchdogConfig.from_env(),
                 reader.last_frame_at,
                 reader.restart,
             )
+            detector = CardDetector.from_disk()
+            reconciler = StateReconciler()
+            vision = ClaudeVision()
+            brain = ClaudeBrain.from_env()
+            solver = ISMCTSSolver(ruleset, budget_ms=budget_ms)
+
+            pipeline = LivePipeline(
+                manager=manager,
+                reader=reader,
+                ruleset=ruleset,
+                detector=detector,
+                reconciler=reconciler,
+                vision=vision,
+                brain=brain,
+                solver=solver,
+                my_seat=my_seat,
+            )
+            router.handler = pipeline.handle_client_message
+
             try:
                 await asyncio.to_thread(reader.start)
             except RuntimeError as exc:
                 logger.error("Could not start scrcpy: %s", exc)
                 await manager.push_status("error", str(exc))
-            tasks.append(
-                asyncio.create_task(watchdog.run(stop), name="adb-watchdog")
-            )
-            tasks.append(
-                asyncio.create_task(
-                    monitor_stream(reader, manager, stop), name="stream-monitor"
-                )
-            )
+
+            tasks.append(asyncio.create_task(watchdog.run(stop), name="adb-watchdog"))
+            tasks.append(asyncio.create_task(monitor_stream(reader, manager, stop), name="stream-monitor"))
+            tasks.append(asyncio.create_task(pipeline.run(stop), name="pipeline"))
 
         try:
             yield
@@ -311,8 +674,14 @@ def create_app(demo: bool) -> FastAPI:
                 for task in pending:
                     task.cancel()
                 await asyncio.gather(*pending, return_exceptions=True)
+            if pipeline is not None:
+                await pipeline.shutdown()
             if reader is not None:
                 await asyncio.to_thread(reader.stop)
+            if brain is not None:
+                await brain.close()
+            if vision is not None:
+                await vision.close()
             logger.info("Advisor stopped")
 
     app = FastAPI(title="Card Game Advisor", lifespan=lifespan)
