@@ -148,6 +148,8 @@
   form.override { display: grid; gap: 10px; }
   .field { display: grid; gap: 4px; }
   label, .field span { font-size: 13px; color: var(--muted); }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--fg); }
+  .check input { width: 16px; height: 16px; margin: 0; }
   input, select, button {
     font: inherit;
     padding: 8px 10px;
@@ -242,6 +244,15 @@
           <input id="card" name="card" type="text" autocomplete="off" spellcheck="false"
                  maxlength="3" placeholder="AS">
         </div>
+        <div class="field">
+          <label for="slot-index">Slot index (0 = leftmost, blank = skip template save)</label>
+          <input id="slot-index" name="slot_index" type="number" inputmode="numeric"
+                 min="0" max="12" step="1" placeholder="e.g. 0">
+        </div>
+        <label class="check" for="save-template">
+          <input id="save-template" name="save_template" type="checkbox" checked>
+          Save corner as template
+        </label>
         <div class="buttons">
           <button type="button" id="btn-set" class="primary">Set card</button>
           <button type="button" id="btn-remove">Remove card</button>
@@ -262,6 +273,7 @@
   const RED_SUITS = new Set(["H", "D"]);
   const CARD_PATTERN = /^(10|[2-9JQKA])[SHDC]$/;
   const ZONE_LABELS = { my_hand: "My hand", table_cards: "Table", discard_top: "Discard top" };
+  const MAX_SLOT_INDEX = 12;
 
   const el = {
     conn: document.getElementById("conn"),
@@ -278,6 +290,8 @@
     advice: document.getElementById("advice"),
     zone: document.getElementById("zone"),
     card: document.getElementById("card"),
+    slotIndex: document.getElementById("slot-index"),
+    saveTemplate: document.getElementById("save-template"),
     btnSet: document.getElementById("btn-set"),
     btnRemove: document.getElementById("btn-remove"),
     overrideError: document.getElementById("override-error"),
@@ -338,7 +352,8 @@
     el.seat.textContent = p.active_seat !== undefined && p.active_seat !== null
       ? String(p.active_seat) : "–";
     el.turn.textContent = p.is_my_turn === true ? "Yes" : p.is_my_turn === false ? "No" : "–";
-    el.unseen.textContent = p.unseen_count !== undefined ? String(p.unseen_count) : "–";
+    el.unseen.textContent = p.unseen_count !== undefined && p.unseen_count !== null
+      ? String(p.unseen_count) : "–";
   }
 
   function renderSolver(p) {
@@ -424,7 +439,7 @@
       const fb = document.createElement("div");
       fb.className = "fallback";
       fb.setAttribute("role", "alert");
-      fb.textContent = "Claude's move was not legal, so the solver's top move is shown instead.";
+      fb.textContent = "Claude's move was not legal, so the solver's top move is shown.";
       el.advice.appendChild(fb);
     }
   }
@@ -493,6 +508,16 @@
     return String(raw || "").trim().toUpperCase();
   }
 
+  /* Returns an integer slot index, null when blank, or undefined when invalid. */
+  function readSlotIndex() {
+    const raw = el.slotIndex.value.trim();
+    if (raw === "") return null;
+    if (!/^\d+$/.test(raw)) return undefined;
+    const value = Number(raw);
+    if (value < 0 || value > MAX_SLOT_INDEX) return undefined;
+    return value;
+  }
+
   function sendOverride(action) {
     el.overrideError.textContent = "";
     el.overrideNote.textContent = "";
@@ -508,6 +533,21 @@
       el.card.focus();
       return;
     }
+
+    const slotIndex = readSlotIndex();
+    if (slotIndex === undefined) {
+      el.overrideError.textContent = "Slot index must be a whole number from 0 to " + MAX_SLOT_INDEX + ", or blank.";
+      el.slotIndex.focus();
+      return;
+    }
+
+    const saveTemplate = el.saveTemplate.checked && slotIndex !== null;
+    if (action === "set" && saveTemplate && el.zone.value === "discard_top") {
+      el.overrideError.textContent = "Template capture works on hand and table cards. Use a blank slot index for discard.";
+      el.slotIndex.focus();
+      return;
+    }
+
     if (!socket || socket.readyState !== WebSocket.OPEN) {
       el.overrideError.textContent = "Not connected to the advisor.";
       return;
@@ -518,14 +558,23 @@
       action: action,
       zone: el.zone.value,
       card: card === "" ? null : card,
+      slot_index: slotIndex,
+      save_template: saveTemplate,
     };
     socket.send(JSON.stringify(message));
 
     const zoneLabel = ZONE_LABELS[el.zone.value] || el.zone.value;
     const verb = action === "set" ? "Set" : "Removed";
-    el.overrideNote.textContent =
-      verb + (card ? " " + card : " all cards") + " in " + zoneLabel + ". Waiting for the board to update.";
+    let note = verb + (card ? " " + card : " all cards") + " in " + zoneLabel + ".";
+    if (saveTemplate && action === "set") {
+      note += " Saving the corner as a template.";
+    }
+    note += " Waiting for the board to update.";
+    el.overrideNote.textContent = note;
+
     el.card.value = "";
+    el.slotIndex.value = "";
+    el.saveTemplate.checked = true;
     el.card.focus();
   }
 
@@ -539,6 +588,11 @@
       event.preventDefault();
       sendOverride("set");
     }
+  });
+
+  el.slotIndex.addEventListener("input", () => {
+    el.overrideError.textContent = "";
+    el.saveTemplate.checked = el.slotIndex.value.trim() !== "";
   });
 
   el.btnSet.addEventListener("click", () => sendOverride("set"));
