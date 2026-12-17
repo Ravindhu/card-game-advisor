@@ -1,0 +1,14 @@
+# Web server and real-time dashboard
+fastapi>=0.110,<1.0
+uvicorn[standard]>=0.29,<1.0
+websockets>=12.0,<16.0
+
+# Vision and frame processing
+opencv-python-headless>=4.9,<5.0
+numpy>=1.26,<3.0
+av>=12.0,<17.0
+
+# Claude API client and config
+anthropic>=0.40,<1.0
+pydantic>=2.6,<3.0
+python-dotenv>=1.0,<2.0
