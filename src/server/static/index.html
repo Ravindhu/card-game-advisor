@@ -1,0 +1,555 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Card Game Advisor</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f6f8;
+    --fg: #1b1f24;
+    --muted: #5b6670;
+    --panel: #ffffff;
+    --border: #d7dce2;
+    --accent: #1f6feb;
+    --good: #1a7f37;
+    --good-bg: #dafbe1;
+    --warn: #7d4e00;
+    --warn-bg: #fff8c5;
+    --bad: #b42318;
+    --bad-bg: #ffebe9;
+    --red-suit: #c62828;
+    --black-suit: #1b1f24;
+    --bar: #d0d7de;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1214;
+      --fg: #e6e9ec;
+      --muted: #9aa4ad;
+      --panel: #171b1f;
+      --border: #2c333a;
+      --accent: #58a6ff;
+      --good: #3fb950;
+      --good-bg: #0f2d1a;
+      --warn: #e3b341;
+      --warn-bg: #2d2410;
+      --bad: #ff7b72;
+      --bad-bg: #3a1614;
+      --red-suit: #ff7b72;
+      --black-suit: #e6e9ec;
+      --bar: #2c333a;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--fg);
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+  }
+  h1 { font-size: 18px; margin: 0; }
+  h2 { font-size: 15px; margin: 0 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .badge {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .badge.connected { color: var(--good); border-color: var(--good); }
+  .badge.connecting { color: var(--warn); border-color: var(--warn); }
+  .badge.disconnected { color: var(--bad); border-color: var(--bad); }
+  #pipeline { color: var(--muted); font-size: 13px; }
+  #updated { color: var(--muted); font-size: 13px; margin-left: auto; }
+
+  main {
+    display: grid;
+    grid-template-columns: minmax(260px, 1fr) minmax(260px, 1fr) minmax(280px, 1.1fr);
+    gap: 16px;
+    padding: 16px 20px 24px;
+  }
+  @media (max-width: 960px) {
+    main { grid-template-columns: 1fr; }
+  }
+  section {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+  }
+  .row { margin-bottom: 14px; }
+  .label { color: var(--muted); font-size: 13px; margin-bottom: 4px; }
+  .cards { display: flex; flex-wrap: wrap; gap: 6px; min-height: 34px; }
+  .empty { color: var(--muted); font-style: italic; font-size: 13px; }
+
+  .card {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    font-weight: 600;
+    color: var(--black-suit);
+    font-variant-numeric: tabular-nums;
+  }
+  .card.red { color: var(--red-suit); }
+
+  .stat-row { display: flex; gap: 18px; flex-wrap: wrap; }
+  .stat .value { font-size: 22px; font-weight: 600; }
+
+  ol.moves { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  ol.moves li {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+  }
+  ol.moves li.best { border-color: var(--good); background: var(--good-bg); }
+  .move-head { display: flex; justify-content: space-between; align-items: center; }
+  .move-meta { color: var(--muted); font-size: 13px; }
+  .bar { height: 8px; border-radius: 4px; background: var(--bar); overflow: hidden; margin-top: 8px; }
+  .bar > span { display: block; height: 100%; background: var(--accent); width: 0; transition: width .2s ease; }
+  li.best .bar > span { background: var(--good); }
+
+  .advice-text { white-space: pre-wrap; margin: 8px 0; }
+  .risk {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--warn-bg);
+    color: var(--warn);
+    border: 1px solid var(--warn);
+    font-size: 14px;
+  }
+  .fallback {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--bad-bg);
+    color: var(--bad);
+    border: 1px solid var(--bad);
+    font-size: 14px;
+  }
+  .pending { color: var(--muted); font-style: italic; }
+
+  form.override { display: grid; gap: 10px; }
+  .field { display: grid; gap: 4px; }
+  label, .field span { font-size: 13px; color: var(--muted); }
+  input, select, button {
+    font: inherit;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+  }
+  input:focus-visible, select:focus-visible, button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .buttons { display: flex; gap: 8px; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  #override-error { color: var(--bad); font-size: 13px; min-height: 18px; }
+  #override-note { color: var(--muted); font-size: 13px; min-height: 18px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Card Game Advisor</h1>
+  <span id="conn" class="badge connecting" role="status" aria-live="polite">Connecting…</span>
+  <span id="pipeline" aria-live="polite"></span>
+  <span id="updated"></span>
+</header>
+
+<main>
+  <section aria-labelledby="board-title">
+    <h2 id="board-title">Mirrored board</h2>
+
+    <div class="row">
+      <div class="label">My hand</div>
+      <div id="hand" class="cards"></div>
+    </div>
+
+    <div class="row">
+      <div class="label">Table</div>
+      <div id="table" class="cards"></div>
+    </div>
+
+    <div class="row">
+      <div class="label">Discard top</div>
+      <div id="discard" class="cards"></div>
+    </div>
+
+    <div class="row stat-row">
+      <div class="stat">
+        <div class="label">Active seat</div>
+        <div id="seat" class="value">–</div>
+      </div>
+      <div class="stat">
+        <div class="label">My turn</div>
+        <div id="turn" class="value">–</div>
+      </div>
+      <div class="stat">
+        <div class="label">Unseen cards</div>
+        <div id="unseen" class="value">–</div>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="solver-title">
+    <h2 id="solver-title">Solver: top moves</h2>
+    <div id="solver-empty" class="empty">Waiting for a turn…</div>
+    <ol id="moves" class="moves" aria-label="Ranked moves"></ol>
+  </section>
+
+  <div style="display:grid; gap:16px; align-content:start;">
+    <section aria-labelledby="advice-title">
+      <h2 id="advice-title">Claude strategy</h2>
+      <div id="advice">
+        <p class="pending">Waiting for a turn…</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="override-title">
+      <h2 id="override-title">Manual card override</h2>
+      <form id="override-form" class="override" novalidate>
+        <div class="field">
+          <label for="zone">Zone</label>
+          <select id="zone" name="zone">
+            <option value="my_hand">My hand</option>
+            <option value="table_cards">Table</option>
+            <option value="discard_top">Discard top</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="card">Card (for example AS, 10H, KD)</label>
+          <input id="card" name="card" type="text" autocomplete="off" spellcheck="false"
+                 maxlength="3" placeholder="AS">
+        </div>
+        <div class="buttons">
+          <button type="button" id="btn-set" class="primary">Set card</button>
+          <button type="button" id="btn-remove">Remove card</button>
+        </div>
+        <div id="override-error" role="alert"></div>
+        <div id="override-note" aria-live="polite"></div>
+      </form>
+    </section>
+  </div>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  const SUIT_SYMBOL = { S: "♠", H: "♥", D: "♦", C: "♣" };
+  const SUIT_NAME = { S: "spades", H: "hearts", D: "diamonds", C: "clubs" };
+  const RED_SUITS = new Set(["H", "D"]);
+  const CARD_PATTERN = /^(10|[2-9JQKA])[SHDC]$/;
+  const ZONE_LABELS = { my_hand: "My hand", table_cards: "Table", discard_top: "Discard top" };
+
+  const el = {
+    conn: document.getElementById("conn"),
+    pipeline: document.getElementById("pipeline"),
+    updated: document.getElementById("updated"),
+    hand: document.getElementById("hand"),
+    table: document.getElementById("table"),
+    discard: document.getElementById("discard"),
+    seat: document.getElementById("seat"),
+    turn: document.getElementById("turn"),
+    unseen: document.getElementById("unseen"),
+    solverEmpty: document.getElementById("solver-empty"),
+    moves: document.getElementById("moves"),
+    advice: document.getElementById("advice"),
+    zone: document.getElementById("zone"),
+    card: document.getElementById("card"),
+    btnSet: document.getElementById("btn-set"),
+    btnRemove: document.getElementById("btn-remove"),
+    overrideError: document.getElementById("override-error"),
+    overrideNote: document.getElementById("override-note"),
+  };
+
+  let socket = null;
+  let retryDelayMs = 1000;
+  const MAX_RETRY_DELAY_MS = 10000;
+
+  function setConnection(state, text) {
+    el.conn.className = "badge " + state;
+    el.conn.textContent = text;
+    setOverrideEnabled(state === "connected");
+  }
+
+  function setOverrideEnabled(enabled) {
+    el.btnSet.disabled = !enabled;
+    el.btnRemove.disabled = !enabled;
+  }
+
+  function touchUpdated(tsMs) {
+    const when = tsMs ? new Date(tsMs) : new Date();
+    el.updated.textContent = "Updated " + when.toLocaleTimeString();
+  }
+
+  function cardElement(code) {
+    const span = document.createElement("span");
+    const rank = code.slice(0, -1);
+    const suit = code.slice(-1).toUpperCase();
+    const known = SUIT_SYMBOL[suit] !== undefined;
+    span.className = "card" + (known && RED_SUITS.has(suit) ? " red" : "");
+    span.textContent = known ? rank + SUIT_SYMBOL[suit] : code;
+    span.setAttribute(
+      "aria-label",
+      known ? rank + " of " + SUIT_NAME[suit] : String(code)
+    );
+    return span;
+  }
+
+  function renderCards(container, codes, emptyText) {
+    container.replaceChildren();
+    const list = Array.isArray(codes) ? codes : [];
+    if (list.length === 0) {
+      const none = document.createElement("span");
+      none.className = "empty";
+      none.textContent = emptyText;
+      container.appendChild(none);
+      return;
+    }
+    list.forEach((code) => container.appendChild(cardElement(String(code))));
+  }
+
+  function renderBoard(p) {
+    renderCards(el.hand, p.my_hand, "No cards");
+    renderCards(el.table, p.table_cards, "Empty");
+    renderCards(el.discard, p.discard_top ? [p.discard_top] : [], "None");
+    el.seat.textContent = p.active_seat !== undefined && p.active_seat !== null
+      ? String(p.active_seat) : "–";
+    el.turn.textContent = p.is_my_turn === true ? "Yes" : p.is_my_turn === false ? "No" : "–";
+    el.unseen.textContent = p.unseen_count !== undefined ? String(p.unseen_count) : "–";
+  }
+
+  function renderSolver(p) {
+    const moves = Array.isArray(p.top_moves) ? p.top_moves : [];
+    el.moves.replaceChildren();
+    el.solverEmpty.hidden = moves.length > 0;
+
+    moves.forEach((m, index) => {
+      const li = document.createElement("li");
+      if (index === 0) li.className = "best";
+
+      const head = document.createElement("div");
+      head.className = "move-head";
+      const name = document.createElement("strong");
+      name.appendChild(cardElement(String(m.move)));
+      const pct = document.createElement("span");
+      const winPct = Math.round(Number(m.win_prob) * 1000) / 10;
+      pct.textContent = winPct.toFixed(1) + "% win";
+      head.appendChild(name);
+      head.appendChild(pct);
+
+      const meta = document.createElement("div");
+      meta.className = "move-meta";
+      meta.textContent = "EV " + Number(m.ev).toFixed(2) + (index === 0 ? " · best" : "");
+
+      const bar = document.createElement("div");
+      bar.className = "bar";
+      bar.setAttribute("role", "img");
+      bar.setAttribute("aria-label", winPct.toFixed(1) + " percent win probability");
+      const fill = document.createElement("span");
+      fill.style.width = Math.max(0, Math.min(100, winPct)) + "%";
+      bar.appendChild(fill);
+
+      li.appendChild(head);
+      li.appendChild(meta);
+      li.appendChild(bar);
+      el.moves.appendChild(li);
+    });
+  }
+
+  function renderPending() {
+    el.advice.replaceChildren();
+    const p = document.createElement("p");
+    p.className = "pending";
+    p.textContent = "Claude is analyzing this turn…";
+    el.advice.appendChild(p);
+  }
+
+  function renderAdvice(p) {
+    el.advice.replaceChildren();
+
+    const move = document.createElement("div");
+    move.className = "label";
+    move.textContent = "Recommended move";
+    el.advice.appendChild(move);
+
+    const moveCard = document.createElement("div");
+    moveCard.className = "cards";
+    if (p.recommended_move) {
+      moveCard.appendChild(cardElement(String(p.recommended_move)));
+    } else {
+      const none = document.createElement("span");
+      none.className = "empty";
+      none.textContent = "No move given";
+      moveCard.appendChild(none);
+    }
+    el.advice.appendChild(moveCard);
+
+    const reason = document.createElement("p");
+    reason.className = "advice-text";
+    reason.textContent = p.reason || "";
+    el.advice.appendChild(reason);
+
+    if (p.risk_warning) {
+      const risk = document.createElement("div");
+      risk.className = "risk";
+      risk.setAttribute("role", "note");
+      risk.textContent = "Risk: " + p.risk_warning;
+      el.advice.appendChild(risk);
+    }
+
+    if (p.fallback) {
+      const fb = document.createElement("div");
+      fb.className = "fallback";
+      fb.setAttribute("role", "alert");
+      fb.textContent = "Claude's move was not legal, so the solver's top move is shown instead.";
+      el.advice.appendChild(fb);
+    }
+  }
+
+  function handleEnvelope(env) {
+    const p = env.payload || {};
+    switch (env.type) {
+      case "status":
+        el.pipeline.textContent = [p.state, p.detail].filter(Boolean).join(": ");
+        break;
+      case "board_state":
+        renderBoard(p);
+        touchUpdated(env.ts_ms);
+        break;
+      case "solver_top":
+        renderSolver(p);
+        renderPending();
+        touchUpdated(env.ts_ms);
+        break;
+      case "claude_advice":
+        renderAdvice(p);
+        touchUpdated(env.ts_ms);
+        break;
+      default:
+        break;
+    }
+  }
+
+  function scheduleRetry() {
+    const delay = retryDelayMs;
+    retryDelayMs = Math.min(retryDelayMs * 2, MAX_RETRY_DELAY_MS);
+    setTimeout(connect, delay);
+  }
+
+  function connect() {
+    const scheme = location.protocol === "https:" ? "wss" : "ws";
+    setConnection("connecting", "Connecting…");
+    socket = new WebSocket(scheme + "://" + location.host + "/ws");
+
+    socket.onopen = () => {
+      retryDelayMs = 1000;
+      setConnection("connected", "Connected");
+    };
+
+    socket.onmessage = (event) => {
+      let env;
+      try {
+        env = JSON.parse(event.data);
+      } catch (err) {
+        return;
+      }
+      handleEnvelope(env);
+    };
+
+    socket.onclose = () => {
+      setConnection("disconnected", "Disconnected, retrying…");
+      scheduleRetry();
+    };
+
+    socket.onerror = () => {
+      if (socket) socket.close();
+    };
+  }
+
+  function normalizeCard(raw) {
+    return String(raw || "").trim().toUpperCase();
+  }
+
+  function sendOverride(action) {
+    el.overrideError.textContent = "";
+    el.overrideNote.textContent = "";
+
+    const card = normalizeCard(el.card.value);
+    if (action === "set" && !CARD_PATTERN.test(card)) {
+      el.overrideError.textContent = "Enter a valid card such as AS, 10H or KD.";
+      el.card.focus();
+      return;
+    }
+    if (action === "remove" && card !== "" && !CARD_PATTERN.test(card)) {
+      el.overrideError.textContent = "Enter a valid card to remove, or leave it empty to clear the zone.";
+      el.card.focus();
+      return;
+    }
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      el.overrideError.textContent = "Not connected to the advisor.";
+      return;
+    }
+
+    const message = {
+      type: "manual_override",
+      action: action,
+      zone: el.zone.value,
+      card: card === "" ? null : card,
+    };
+    socket.send(JSON.stringify(message));
+
+    const zoneLabel = ZONE_LABELS[el.zone.value] || el.zone.value;
+    const verb = action === "set" ? "Set" : "Removed";
+    el.overrideNote.textContent =
+      verb + (card ? " " + card : " all cards") + " in " + zoneLabel + ". Waiting for the board to update.";
+    el.card.value = "";
+    el.card.focus();
+  }
+
+  el.card.addEventListener("input", () => {
+    el.card.value = el.card.value.toUpperCase();
+    el.overrideError.textContent = "";
+  });
+
+  el.card.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      sendOverride("set");
+    }
+  });
+
+  el.btnSet.addEventListener("click", () => sendOverride("set"));
+  el.btnRemove.addEventListener("click", () => sendOverride("remove"));
+
+  setOverrideEnabled(false);
+  renderCards(el.hand, [], "No cards");
+  renderCards(el.table, [], "Empty");
+  renderCards(el.discard, [], "None");
+  connect();
+})();
+</script>
+</body>
+</html>
