@@ -9,15 +9,15 @@
   "regions": {
     "hand": {
       "bounds": [0.08, 0.78, 0.92, 0.94],
-      "layout": "horizontal_row",
+      "layout": "dynamic_row",
       "max_cards": 13,
-      "description": "Cards held by the local player, along the bottom of the screen."
+      "description": "Cards held by the local player, along the bottom of the screen. Card faces are segmented from the frame, so fanned and overlapping cards are split."
     },
     "table": {
       "bounds": [0.20, 0.40, 0.80, 0.62],
-      "layout": "horizontal_row",
+      "layout": "dynamic_row",
       "max_cards": 8,
-      "description": "Cards played in the current trick, in the center of the table."
+      "description": "Cards played in the current trick, in the center of the table. Card faces are segmented from the frame."
     },
     "discard": {
       "bounds": [0.42, 0.28, 0.58, 0.38],
@@ -40,7 +40,7 @@
   },
   "card_corner": {
     "bounds": [0.00, 0.00, 0.30, 0.40],
-    "description": "Rank and suit area, relative to each card slot. Template matching runs only on this crop."
+    "description": "Rank and suit area, relative to each card box. Template matching runs only on this crop."
   },
   "static_frame": {
     "diff_threshold": 4.0,
@@ -49,9 +49,9 @@
   "calibration": {
     "starting_values": true,
     "steps": [
-      "Capture one frame of each state: my turn, another player's turn, and an empty table.",
-      "Adjust each region's bounds until its crop contains only the intended cards or indicator.",
-      "Crop one corner of each rank and suit and save it as a template in config/templates/."
+      "Run python tools/calibrate.py --grab and open logs/calibration_preview.png.",
+      "Adjust each region's bounds until its box contains only the intended cards or indicator. The white corner boxes show the rank and suit crops.",
+      "Run python tools/calibrate.py --slice-hand with the visible hand cards, listed left to right, to save their corners as templates in config/templates/."
     ],
     "description": "These are starting estimates for a 1080x2400 portrait screen. Recalibrate them against a real frame from your phone before relying on recognition."
   }
