@@ -13,6 +13,9 @@ Live pipeline, per frame:
    then push board_state.
 5. On the local player's turn, run the solver in a thread (push solver_top), then ask
    ClaudeBrain for advice (push claude_advice). A board change cancels stale work.
+
+Manual overrides from the dashboard can also save the corresponding card corner as a
+template and reload the template bank, so a correction improves later recognition.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ import random
 import re
 import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, AsyncIterator, Optional
 
@@ -50,7 +53,7 @@ from src.server.ws_manager import (
 )
 from src.solver.ismcts import DEFAULT_BUDGET_MS, ISMCTSSolver
 from src.vision.claude_vision import ClaudeVision
-from src.vision.detector import CardDetector, ObservedState
+from src.vision.detector import CardDetector, ObservedState, save_slot_template
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = PROJECT_ROOT / "src" / "server" / "static"
@@ -59,6 +62,8 @@ INDEX_PATH = STATIC_DIR / "index.html"
 CARD_PATTERN = re.compile(r"^(10|[2-9JQKA])[SHDC]$")
 OVERRIDE_ACTIONS = ("set", "remove")
 OVERRIDE_ZONES = ("my_hand", "table_cards", "discard_top")
+ZONE_TO_REGION = {"my_hand": "hand", "table_cards": "table", "discard_top": "discard"}
+MAX_SLOT_INDEX = 12
 
 DEFAULT_MY_SEAT = 0
 POLL_INTERVAL_S = 1.0 / 15.0
@@ -92,6 +97,15 @@ class BoardState:
         }
 
 
+@dataclass(frozen=True)
+class OverrideRequest:
+    action: str
+    zone: str
+    card: Optional[str]
+    slot_index: Optional[int]
+    save_template: bool
+
+
 def board_from_scenario(data: dict[str, Any]) -> BoardState:
     return BoardState(
         my_hand=list(data.get("my_hand", [])),
@@ -103,7 +117,7 @@ def board_from_scenario(data: dict[str, Any]) -> BoardState:
     )
 
 
-def parse_override(message: dict[str, Any]) -> tuple[str, str, Optional[str]]:
+def parse_override(message: dict[str, Any]) -> OverrideRequest:
     action = message.get("action")
     zone = message.get("zone")
     if action not in OVERRIDE_ACTIONS or zone not in OVERRIDE_ZONES:
@@ -118,19 +132,36 @@ def parse_override(message: dict[str, Any]) -> tuple[str, str, Optional[str]]:
 
     if action == "set" and card is None:
         raise ValueError("A card is required to set a card")
-    return action, zone, card
+
+    slot_index: Optional[int] = None
+    raw_slot = message.get("slot_index")
+    if raw_slot is not None:
+        if isinstance(raw_slot, bool) or not isinstance(raw_slot, int):
+            raise ValueError("slot_index must be a whole number or null")
+        if not 0 <= raw_slot <= MAX_SLOT_INDEX:
+            raise ValueError(f"slot_index must be between 0 and {MAX_SLOT_INDEX}")
+        slot_index = raw_slot
+
+    return OverrideRequest(
+        action=action,
+        zone=zone,
+        card=card,
+        slot_index=slot_index,
+        save_template=bool(message.get("save_template", False)),
+    )
 
 
-def apply_override(board: BoardState, action: str, zone: str, card: Optional[str]) -> None:
-    if zone == "discard_top":
-        if action == "set":
+def apply_override(board: BoardState, request: OverrideRequest) -> None:
+    card = request.card
+    if request.zone == "discard_top":
+        if request.action == "set":
             board.discard_top = card
         elif card is None or board.discard_top == card:
             board.discard_top = None
         return
 
-    target = board.my_hand if zone == "my_hand" else board.table_cards
-    if action == "set":
+    target = board.my_hand if request.zone == "my_hand" else board.table_cards
+    if request.action == "set":
         assert card is not None
         if card not in target:
             target.append(card)
@@ -247,13 +278,53 @@ class LivePipeline:
         if message.get("type") != CLIENT_MSG_MANUAL_OVERRIDE:
             return
         try:
-            action, zone, card = parse_override(message)
+            request = parse_override(message)
         except ValueError as exc:
             await self._manager.push_status("error", str(exc))
             return
+
         async with self._lock:
-            apply_override(self._board, action, zone, card)
+            if (
+                request.save_template
+                and request.action == "set"
+                and request.slot_index is not None
+                and request.card is not None
+            ):
+                await self._save_template(request)
+            apply_override(self._board, request)
             await self._refresh()
+
+    async def _save_template(self, request: OverrideRequest) -> None:
+        region = ZONE_TO_REGION[request.zone]
+        frame = self._reader.latest()
+        if frame is None:
+            await self._manager.push_status(
+                "error", "No live frame available; the template was not saved"
+            )
+            return
+
+        assert request.card is not None
+        assert request.slot_index is not None
+        try:
+            await asyncio.to_thread(
+                save_slot_template,
+                frame.image,
+                self._detector.layout,
+                region,
+                request.slot_index,
+                request.card,
+            )
+            loaded = await asyncio.to_thread(self._detector.reload_templates)
+        except (ValueError, OSError, RuntimeError) as exc:
+            logger.warning("Template save failed: %s", exc)
+            await self._manager.push_status("error", f"Template not saved: {exc}")
+            return
+
+        await self._manager.push_status(
+            "template_saved",
+            f"Saved {request.card} from {region} slot {request.slot_index}; "
+            f"{loaded} card code(s) loaded",
+        )
 
     async def _process_frame(self, image: np.ndarray) -> None:
         ts = int(time.time() * 1000)
@@ -454,12 +525,12 @@ class DemoBoard:
         if message.get("type") != CLIENT_MSG_MANUAL_OVERRIDE:
             return
         try:
-            action, zone, card = parse_override(message)
+            request = parse_override(message)
         except ValueError as exc:
             await self._manager.push_status("error", str(exc))
             return
         async with self._lock:
-            apply_override(self._board, action, zone, card)
+            apply_override(self._board, request)
             payload = self._board.to_payload()
         await self._manager.push_board_state(payload)
 
