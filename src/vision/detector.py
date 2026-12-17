@@ -7,6 +7,8 @@ Reads the observed game state from one phone frame:
 - Matches each rank/suit corner against templates at several scales.
 - Returns an ObservedState whose confidence is the lowest per-card match score, so that
   a single unreadable card lowers confidence and can trigger the vision fallback.
+- Saves a card's corner as a template and reloads the template bank at runtime, so a
+  manual correction improves future recognition.
 """
 
 from __future__ import annotations
@@ -388,6 +390,51 @@ def find_card_slots(
     return _slots(region, rect)
 
 
+def save_slot_template(
+    frame_bgr: np.ndarray,
+    layout: Layout,
+    zone: str,
+    slot_index: int,
+    card_code: str,
+    directory: Path = TEMPLATES_DIR,
+) -> Path:
+    """Save the grayscale rank/suit corner of one detected card as a template.
+
+    `slot_index` counts the cards that find_card_slots() returns for `zone`, from
+    left to right, starting at 0.
+    """
+    if zone not in CARD_REGIONS:
+        raise ValueError(f"zone must be one of {', '.join(CARD_REGIONS)}")
+
+    code = card_code.strip().upper()
+    if not CARD_RE.match(code):
+        raise ValueError(f"Invalid card code: {card_code}")
+
+    region = layout.regions.get(zone)
+    if region is None:
+        raise ValueError(f"Layout has no '{zone}' region")
+
+    height, width = frame_bgr.shape[:2]
+    cards = find_card_slots(frame_bgr, region, width, height)
+    if not 0 <= slot_index < len(cards):
+        raise ValueError(
+            f"slot_index {slot_index} is out of range; {zone} has {len(cards)} detected card(s)"
+        )
+
+    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    kx1, ky1, kx2, ky2 = _corner_rect(layout.card_corner, cards[slot_index])
+    crop = gray[ky1:ky2, kx1:kx2]
+    if crop.size == 0:
+        raise ValueError("The selected card corner is empty; the frame may be stale")
+
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{code}.png"
+    if not cv2.imwrite(str(path), crop):
+        raise OSError(f"Could not write template {path}")
+    logger.info("Saved %s template from %s slot %d", code, zone, slot_index)
+    return path
+
+
 class CardDetector:
     """Reads one phone frame into an ObservedState."""
 
@@ -405,10 +452,26 @@ class CardDetector:
     def template_count(self) -> int:
         return self._bank.card_count
 
+    @property
+    def layout(self) -> Layout:
+        return self._layout
+
     def reset(self) -> None:
         """Forget the previous frame. Call after a stream restart or a hard state snap."""
         self._prev_gray = {}
         self._last_state = None
+
+    def reload_templates(self, directory: Path = TEMPLATES_DIR) -> int:
+        """Load the template folder again and match the next frame right away.
+
+        The current bank stays in use if loading fails. Returns the number of distinct
+        card codes now loaded.
+        """
+        new_bank = TemplateBank.load(directory)
+        self._bank = new_bank
+        self._prev_gray = {}
+        logger.info("Reloaded %d card template(s)", new_bank.card_count)
+        return new_bank.card_count
 
     def detect(self, frame_bgr: np.ndarray, timestamp_ms: Optional[int] = None) -> DetectionResult:
         if frame_bgr.ndim != 3 or frame_bgr.shape[2] != 3 or frame_bgr.dtype != np.uint8:
@@ -520,6 +583,7 @@ __all__ = [
     "CardDetector",
     "load_layout",
     "find_card_slots",
+    "save_slot_template",
     "CARD_RE",
     "PRESENCE_MIN_STD",
     "ROIS_PATH",
