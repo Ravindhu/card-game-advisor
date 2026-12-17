@@ -2,10 +2,11 @@
 
 Reads the observed game state from one phone frame:
 - Skips matching when the frame is static compared with the last processed frame.
-- Splits card regions into slots and matches each rank/suit corner against templates
-  at several scales.
-- Returns an ObservedState whose confidence is the lowest per-card match score,
-  so that a single unreadable card lowers confidence and can trigger the vision fallback.
+- Finds card slots. "dynamic_row" regions are segmented from the card faces, so fanned
+  and overlapping cards are split. "horizontal_row" regions use fixed equal slots.
+- Matches each rank/suit corner against templates at several scales.
+- Returns an ObservedState whose confidence is the lowest per-card match score, so that
+  a single unreadable card lowers confidence and can trigger the vision fallback.
 """
 
 from __future__ import annotations
@@ -30,11 +31,22 @@ TEMPLATES_DIR = PROJECT_ROOT / "config" / "templates"
 CARD_RE = re.compile(r"^(10|[2-9JQKA])[SHDC]$")
 CARD_REGIONS = ("hand", "table", "discard")
 REQUIRED_REGIONS = ("hand", "table", "discard", "turn_indicator", "seat_badges")
-VALID_LAYOUTS = ("horizontal_row", "single")
+VALID_LAYOUTS = ("horizontal_row", "single", "dynamic_row")
+DYNAMIC_REGIONS = ("hand", "table")
 
 MATCH_SCALES = (0.8, 0.9, 1.0, 1.1, 1.2)
 MATCH_MIN_SCORE = 0.80
 PRESENCE_MIN_STD = 20.0
+
+CARD_FACE_MAX_SATURATION = 90
+CARD_FACE_MIN_VALUE = 160
+MORPH_KERNEL = (5, 5)
+MIN_CARD_HEIGHT_RATIO = 0.45
+MIN_CARD_WIDTH_PX = 18
+CARD_ASPECT_RATIO = 0.68
+SPLIT_WIDTH_RATIO = 1.45
+SPLIT_UPPER_FRACTION = 0.35
+SPLIT_SMOOTHING_PX = 5
 
 SEAT_COUNT = 4
 LOCAL_SEAT = 0
@@ -114,6 +126,8 @@ def load_layout(path: Path = ROIS_PATH) -> Layout:
         max_cards = int(spec.get("max_cards", 1))
         if name in CARD_REGIONS and max_cards < 1:
             raise ValueError(f"{name}: max_cards must be at least 1")
+        if name in DYNAMIC_REGIONS and layout == "single":
+            raise ValueError(f"{name}: use 'dynamic_row' or 'horizontal_row' for card regions")
         regions[name] = Region(
             name=name,
             bounds=_validate_bounds(name, spec["bounds"]),
@@ -199,7 +213,13 @@ def _pixel_rect(bounds: Bounds, width: int, height: int) -> PixelRect:
     return px1, py1, px2, py2
 
 
+def _crop_rect(image: np.ndarray, rect: PixelRect) -> np.ndarray:
+    x1, y1, x2, y2 = rect
+    return image[y1:y2, x1:x2]
+
+
 def _slots(region: Region, rect: PixelRect) -> list[PixelRect]:
+    """Fixed equal slots for 'horizontal_row' and a single rect for 'single'."""
     x1, y1, x2, y2 = rect
     if region.layout == "single" or region.max_cards <= 1:
         return [rect]
@@ -235,6 +255,139 @@ def _highlight_fraction(bgr_crop: np.ndarray) -> float:
     return float(np.count_nonzero(mask)) / float(mask.size)
 
 
+def _pick_cut_positions(profile: np.ndarray, needed: int, min_separation: int) -> list[int]:
+    """Choose up to `needed` strong local maxima of the edge profile, spaced apart."""
+    if needed <= 0 or profile.size < 3:
+        return []
+    candidates: list[tuple[float, int]] = []
+    for index in range(min_separation, profile.size - min_separation):
+        value = float(profile[index])
+        if value <= 0.0:
+            continue
+        if value >= float(profile[index - 1]) and value >= float(profile[index + 1]):
+            candidates.append((value, index))
+    candidates.sort(reverse=True)
+
+    chosen: list[int] = []
+    for _, position in candidates:
+        if all(abs(position - existing) >= min_separation for existing in chosen):
+            chosen.append(position)
+        if len(chosen) == needed:
+            break
+    return sorted(chosen)
+
+
+def _split_box(
+    mask: np.ndarray,
+    sobel_x: np.ndarray,
+    box: PixelRect,
+    est_width: float,
+    budget: int,
+) -> list[PixelRect]:
+    """Split one overlapping blob into individual cards, left to right."""
+    x1, y1, x2, y2 = box
+    width = x2 - x1
+    count = int(round(width / est_width)) if est_width > 0 else 2
+    count = max(2, min(count, budget))
+
+    strip_h = max(1, int(round(SPLIT_UPPER_FRACTION * (y2 - y1))))
+    strip = sobel_x[y1 : y1 + strip_h, x1:x2]
+    profile = strip.sum(axis=0) if strip.size else np.zeros(width, dtype=np.float64)
+    kernel = np.ones(SPLIT_SMOOTHING_PX, dtype=np.float64) / SPLIT_SMOOTHING_PX
+    smoothed = np.convolve(profile, kernel, mode="same")
+
+    min_separation = max(1, int(round(0.5 * est_width)))
+    cuts = _pick_cut_positions(smoothed, count - 1, min_separation)
+    if len(cuts) < count - 1:
+        cuts = [int(round(i * width / count)) for i in range(1, count)]
+
+    boundaries = [0] + cuts + [width]
+    pieces: list[PixelRect] = []
+    for left, right in zip(boundaries, boundaries[1:]):
+        sx1 = x1 + left
+        sx2 = x1 + right
+        if sx2 - sx1 < MIN_CARD_WIDTH_PX:
+            continue
+        column = mask[y1:y2, sx1:sx2]
+        rows = np.flatnonzero(column.any(axis=1))
+        top = y1 + int(rows[0]) if rows.size else y1
+        pieces.append((sx1, top, sx2, y2))
+    return pieces
+
+
+def _segment_cards(region_bgr: np.ndarray, max_cards: int) -> list[PixelRect]:
+    """Find card faces in a hand or table region.
+
+    Returns rectangles in the region's own pixel coordinates, sorted left to right and
+    capped at max_cards. Fanned cards that merge into one blob are split using the
+    vertical edge peaks along the top of the blob.
+    """
+    if region_bgr.size == 0 or max_cards < 1:
+        return []
+
+    region_h = region_bgr.shape[0]
+    hsv = cv2.cvtColor(region_bgr, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(
+        hsv,
+        (0, 0, CARD_FACE_MIN_VALUE),
+        (179, CARD_FACE_MAX_SATURATION, 255),
+    )
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, MORPH_KERNEL)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    min_height = MIN_CARD_HEIGHT_RATIO * region_h
+    boxes: list[PixelRect] = []
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if h < min_height or w < MIN_CARD_WIDTH_PX:
+            continue
+        boxes.append((x, y, x + w, y + h))
+
+    if not boxes:
+        return []
+
+    boxes.sort(key=lambda box: box[0])
+    median_height = float(np.median([y2 - y1 for _, y1, _, y2 in boxes]))
+    est_width = CARD_ASPECT_RATIO * median_height
+
+    gray = cv2.cvtColor(region_bgr, cv2.COLOR_BGR2GRAY)
+    sobel_x = np.abs(cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3))
+
+    cards: list[PixelRect] = []
+    for box in boxes:
+        remaining = max_cards - len(cards)
+        if remaining <= 0:
+            break
+        x1, _, x2, _ = box
+        if (x2 - x1) > SPLIT_WIDTH_RATIO * est_width and remaining > 1:
+            cards.extend(_split_box(mask, sobel_x, box, est_width, remaining))
+        else:
+            cards.append(box)
+
+    return cards[:max_cards]
+
+
+def find_card_slots(
+    frame_bgr: np.ndarray,
+    region: Region,
+    width: int,
+    height: int,
+) -> list[PixelRect]:
+    """Card rectangles for a region, in absolute frame pixel coordinates.
+
+    - "dynamic_row": segments the actual card faces in the region.
+    - "horizontal_row": equal fixed slots across the region.
+    - "single": the whole region as one rectangle.
+    """
+    rect = _pixel_rect(region.bounds, width, height)
+    if region.layout == "dynamic_row":
+        x1, y1, _, _ = rect
+        local = _segment_cards(_crop_rect(frame_bgr, rect), region.max_cards)
+        return [(x1 + a, y1 + b, x1 + c, y1 + d) for a, b, c, d in local]
+    return _slots(region, rect)
+
+
 class CardDetector:
     """Reads one phone frame into an ObservedState."""
 
@@ -267,23 +420,26 @@ class CardDetector:
             for name, region in self._layout.regions.items()
         }
         gray_full = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
-        region_gray = {
-            name: gray_full[y1:y2, x1:x2] for name, (x1, y1, x2, y2) in rects.items()
-        }
+        region_gray = {name: _crop_rect(gray_full, rect) for name, rect in rects.items()}
 
         if self._last_state is not None and self._is_static(region_gray):
             return DetectionResult(state=self._last_state, skipped=True)
 
         self._prev_gray = region_gray
 
-        hand, hand_scores = self._read_row("hand", rects, gray_full)
-        table, table_scores = self._read_row("table", rects, gray_full)
-        discard, discard_scores = self._read_row("discard", rects, gray_full)
+        card_slots = {
+            name: find_card_slots(frame_bgr, self._layout.regions[name], width, height)
+            for name in CARD_REGIONS
+        }
+
+        hand, hand_scores = self._read_row(card_slots["hand"], gray_full)
+        table, table_scores = self._read_row(card_slots["table"], gray_full)
+        discard, discard_scores = self._read_row(card_slots["discard"], gray_full)
 
         scores = hand_scores + table_scores + discard_scores
         confidence = round(min(scores), 3) if scores else 0.0
 
-        turn_active = _highlight_fraction(frame_bgr[slice_rect(rects["turn_indicator"])]) >= (
+        turn_active = _highlight_fraction(_crop_rect(frame_bgr, rects["turn_indicator"])) >= (
             TURN_HIGHLIGHT_MIN_FRACTION
         )
         active_seat = self._active_seat(frame_bgr, rects["seat_badges"]) if turn_active else None
@@ -313,14 +469,12 @@ class CardDetector:
 
     def _read_row(
         self,
-        name: str,
-        rects: dict[str, PixelRect],
+        slots: list[PixelRect],
         gray_full: np.ndarray,
     ) -> tuple[list[str], list[float]]:
-        region = self._layout.regions[name]
         cards: list[str] = []
         scores: list[float] = []
-        for slot in _slots(region, rects[name]):
+        for slot in slots:
             corner = _corner_rect(self._layout.card_corner, slot)
             read = self._read_slot(gray_full, corner)
             if read is None:
@@ -336,8 +490,7 @@ class CardDetector:
         gray_full: np.ndarray,
         corner: PixelRect,
     ) -> Optional[tuple[Optional[str], float]]:
-        x1, y1, x2, y2 = corner
-        crop = gray_full[y1:y2, x1:x2]
+        crop = _crop_rect(gray_full, corner)
         if crop.size == 0:
             return None
         if float(crop.std()) < PRESENCE_MIN_STD:
@@ -358,11 +511,6 @@ class CardDetector:
         return best
 
 
-def slice_rect(rect: PixelRect) -> tuple[slice, slice]:
-    x1, y1, x2, y2 = rect
-    return slice(y1, y2), slice(x1, x2)
-
-
 __all__ = [
     "ObservedState",
     "DetectionResult",
@@ -371,4 +519,11 @@ __all__ = [
     "TemplateBank",
     "CardDetector",
     "load_layout",
+    "find_card_slots",
+    "CARD_RE",
+    "PRESENCE_MIN_STD",
+    "ROIS_PATH",
+    "TEMPLATES_DIR",
+    "Bounds",
+    "PixelRect",
 ]
