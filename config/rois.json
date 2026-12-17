@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "description": "Normalized screen regions for the card game. Coordinates are [x1, y1, x2, y2] with values from 0.0 (left or top edge) to 1.0 (right or bottom edge), so they work at any stream resolution.",
+  "reference_resolution": {
+    "width": 1080,
+    "height": 2400,
+    "orientation": "portrait"
+  },
+  "regions": {
+    "hand": {
+      "bounds": [0.08, 0.78, 0.92, 0.94],
+      "layout": "horizontal_row",
+      "max_cards": 13,
+      "description": "Cards held by the local player, along the bottom of the screen."
+    },
+    "table": {
+      "bounds": [0.20, 0.40, 0.80, 0.62],
+      "layout": "horizontal_row",
+      "max_cards": 8,
+      "description": "Cards played in the current trick, in the center of the table."
+    },
+    "discard": {
+      "bounds": [0.42, 0.28, 0.58, 0.38],
+      "layout": "single",
+      "max_cards": 1,
+      "description": "Top card of the discard pile."
+    },
+    "turn_indicator": {
+      "bounds": [0.36, 0.04, 0.64, 0.10],
+      "layout": "single",
+      "max_cards": 0,
+      "description": "Banner or highlight that shows whose turn it is. Used to set is_my_turn and active_seat."
+    },
+    "seat_badges": {
+      "bounds": [0.02, 0.10, 0.98, 0.26],
+      "layout": "horizontal_row",
+      "max_cards": 0,
+      "description": "Avatar and name badges for each seat. Used to map the active highlight to a seat index."
+    }
+  },
+  "card_corner": {
+    "bounds": [0.00, 0.00, 0.30, 0.40],
+    "description": "Rank and suit area, relative to each card slot. Template matching runs only on this crop."
+  },
+  "static_frame": {
+    "diff_threshold": 4.0,
+    "description": "Mean absolute pixel difference (0 to 255) below which a region is treated as unchanged and matching is skipped."
+  },
+  "calibration": {
+    "starting_values": true,
+    "steps": [
+      "Capture one frame of each state: my turn, another player's turn, and an empty table.",
+      "Adjust each region's bounds until its crop contains only the intended cards or indicator.",
+      "Crop one corner of each rank and suit and save it as a template in config/templates/."
+    ],
+    "description": "These are starting estimates for a 1080x2400 portrait screen. Recalibrate them against a real frame from your phone before relying on recognition."
+  }
+}
