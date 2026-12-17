@@ -118,6 +118,33 @@ python -m src.main
 Open **`http://127.0.0.1:8000`** on your laptop to view the live mirrored board, instant solver probabilities, Claude strategy explanations, and manual card override controls.
 
 ---
+## One-Command Quick Start
+
+### Windows (PowerShell)
+```powershell
+git clone https://github.com; cd card-game-advisor; python -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirements.txt; Copy-Item .env.example .env; Set-Content .gitignore ".env`n.venv/`n__pycache__/`n*.py[cod]`nlogs/"; python -m src.main --demo
+```
+
+### macOS / Linux (Bash / Zsh)
+```bash
+git clone https://github.com && cd card-game-advisor && python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt && cp .env.example .env && printf ".env\n.venv/\n__pycache__/\n*.py[cod]\nlogs/\n" > .gitignore && python -m src.main --demo
+```
+
+---
+
+## One-Command Wireless Calibration (After Editing `.env`)
+
+Once you add your `ANTHROPIC_API_KEY`, `PHONE_IP`, and `ADB_PORT` to `.env`, connect your Android phone over 5GHz Wi-Fi and grab a calibration frame in one line:
+
+### Windows (PowerShell)
+```powershell
+.\.venv\Scripts\Activate.ps1; adb connect "\(((Get-Content .env \vert{} Select-String '^PHONE_IP=').ToString().Split('=')[1]):\)((Get-Content .env | Select-String '^ADB_PORT=').ToString().Split('=')[1])"; python tools/calibrate.py --grab
+```
+
+### macOS / Linux (Bash / Zsh)
+```bash
+source .venv/bin/activate && set -a && source .env && set +a && adb connect "\(PHONE_IP:\)ADB_PORT" && python tools/calibrate.py --grab
+```
 
 ## Adding New Card Games
 
