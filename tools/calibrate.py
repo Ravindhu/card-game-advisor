@@ -3,13 +3,15 @@
 Run from the project root:
     python tools/calibrate.py --grab
         Connects to the phone, saves logs/calibration_frame.png, and writes
-        logs/calibration_preview.png with every region from config/rois.json drawn
-        on top, plus the slot and corner boxes used for the hand.
+        logs/calibration_preview.png. The preview draws every region from
+        config/rois.json and the card boxes that find_card_slots() detects in the
+        hand, table, and discard regions, each with its rank/suit corner box.
 
     python tools/calibrate.py --slice-hand AS KH 10D 7C 2S
-        Reads logs/calibration_frame.png, splits the hand region into slots, and saves
-        the rank/suit corner of each occupied slot as config/templates/<CARD>.png.
-        The card names must be listed left to right, one per occupied slot.
+        Reads logs/calibration_frame.png, detects the hand cards with find_card_slots(),
+        and saves the rank/suit corner of each occupied card as
+        config/templates/<CARD>.png. Card names must be listed left to right, one per
+        occupied card.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from src.vision.detector import (  # noqa: E402
     Layout,
     PixelRect,
     Region,
+    find_card_slots,
     load_layout,
 )
 
@@ -57,9 +60,14 @@ REGION_COLORS: dict[str, tuple[int, int, int]] = {
     "turn_indicator": (0, 255, 255),
     "seat_badges": (255, 0, 255),
 }
+CARD_COLORS: dict[str, tuple[int, int, int]] = {
+    "hand": (0, 255, 120),
+    "table": (255, 200, 80),
+    "discard": (80, 80, 255),
+}
 DEFAULT_COLOR = (200, 200, 200)
 CORNER_COLOR = (255, 255, 255)
-SLOT_COLOR = (120, 120, 120)
+DETECTED_CARD_REGIONS = ("hand", "table", "discard")
 
 
 def pixel_rect(bounds: Bounds, width: int, height: int) -> PixelRect:
@@ -71,31 +79,15 @@ def pixel_rect(bounds: Bounds, width: int, height: int) -> PixelRect:
     return px1, py1, px2, py2
 
 
-def slot_rects(region: Region, rect: PixelRect) -> list[PixelRect]:
-    x1, y1, x2, y2 = rect
-    if region.layout == "single" or region.max_cards <= 1:
-        return [rect]
-    slot_width = (x2 - x1) / region.max_cards
-    return [
-        (
-            int(round(x1 + index * slot_width)),
-            y1,
-            int(round(x1 + (index + 1) * slot_width)),
-            y2,
-        )
-        for index in range(region.max_cards)
-    ]
-
-
-def corner_rect(corner: Bounds, slot: PixelRect) -> PixelRect:
-    sx1, sy1, sx2, sy2 = slot
-    slot_w = sx2 - sx1
-    slot_h = sy2 - sy1
+def corner_rect(corner: Bounds, card: PixelRect) -> PixelRect:
+    cx1, cy1, cx2, cy2 = card
+    card_w = cx2 - cx1
+    card_h = cy2 - cy1
     return (
-        sx1 + int(round(corner[0] * slot_w)),
-        sy1 + int(round(corner[1] * slot_h)),
-        sx1 + int(round(corner[2] * slot_w)),
-        sy1 + int(round(corner[3] * slot_h)),
+        cx1 + int(round(corner[0] * card_w)),
+        cy1 + int(round(corner[1] * card_h)),
+        cx1 + int(round(corner[2] * card_w)),
+        cy1 + int(round(corner[3] * card_h)),
     )
 
 
@@ -144,12 +136,27 @@ def draw_preview(frame: np.ndarray, layout: Layout) -> np.ndarray:
             color,
         )
 
-        if name in ("hand", "table", "discard"):
-            for slot in slot_rects(region, rect):
-                sx1, sy1, sx2, sy2 = slot
-                cv2.rectangle(preview, (sx1, sy1), (sx2, sy2), SLOT_COLOR, 1)
-                cx1, cy1, cx2, cy2 = corner_rect(layout.card_corner, slot)
-                cv2.rectangle(preview, (cx1, cy1), (cx2, cy2), CORNER_COLOR, 2)
+    for name in DETECTED_CARD_REGIONS:
+        region = layout.regions.get(name)
+        if region is None:
+            continue
+        card_color = CARD_COLORS.get(name, DEFAULT_COLOR)
+        cards = find_card_slots(frame, region, width, height)
+        for index, card in enumerate(cards):
+            cx1, cy1, cx2, cy2 = card
+            cv2.rectangle(preview, (cx1, cy1), (cx2, cy2), card_color, 2)
+            cv2.putText(
+                preview,
+                f"{name}{index}",
+                (cx1 + 3, cy1 + 16),
+                FONT,
+                0.45,
+                card_color,
+                1,
+                cv2.LINE_AA,
+            )
+            kx1, ky1, kx2, ky2 = corner_rect(layout.card_corner, card)
+            cv2.rectangle(preview, (kx1, ky1), (kx2, ky2), CORNER_COLOR, 2)
 
     return preview
 
@@ -200,6 +207,12 @@ async def grab() -> int:
 
     height, width = frame.image.shape[:2]
     print(f"Frame size: {width}x{height}")
+    for name in DETECTED_CARD_REGIONS:
+        region = layout.regions.get(name)
+        if region is None:
+            continue
+        cards = find_card_slots(frame.image, region, width, height)
+        print(f"{name}: {len(cards)} card box(es) detected")
     print(f"Saved raw frame:   {FRAME_PATH}")
     print(f"Saved preview:     {PREVIEW_PATH}")
     return 0
@@ -215,16 +228,16 @@ def slice_hand(names: list[str]) -> int:
         print(f"Could not read {FRAME_PATH}")
         return 1
 
-    cards: list[str] = []
+    cards_to_name: list[str] = []
     for raw in names:
         code = raw.strip().upper()
         if not CARD_RE.match(code):
             print(f"Invalid card code: {raw}")
             return 1
-        if code in cards:
+        if code in cards_to_name:
             print(f"Duplicate card code: {code}")
             return 1
-        cards.append(code)
+        cards_to_name.append(code)
 
     try:
         layout = load_layout()
@@ -232,43 +245,46 @@ def slice_hand(names: list[str]) -> int:
         print(f"Could not load {ROIS_PATH}: {exc}")
         return 1
 
-    region = layout.regions.get("hand")
+    region: Optional[Region] = layout.regions.get("hand")
     if region is None:
         print("rois.json has no 'hand' region")
         return 1
 
     height, width = frame.shape[:2]
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    rect = pixel_rect(region.bounds, width, height)
+    detected = find_card_slots(frame, region, width, height)
+    if not detected:
+        print("No hand cards detected in the hand region. Check the hand bounds in config/rois.json.")
+        return 1
 
     occupied: list[tuple[int, np.ndarray]] = []
-    for index, slot in enumerate(slot_rects(region, rect)):
-        x1, y1, x2, y2 = corner_rect(layout.card_corner, slot)
-        crop = gray[y1:y2, x1:x2]
+    for index, card in enumerate(detected):
+        kx1, ky1, kx2, ky2 = corner_rect(layout.card_corner, card)
+        crop = gray[ky1:ky2, kx1:kx2]
         if crop.size == 0:
-            print(f"slot {index:2d}: empty crop, skipped")
+            print(f"card {index:2d}: empty corner crop, skipped")
             continue
         spread = float(crop.std())
         is_card = spread >= PRESENCE_MIN_STD
-        label = "card" if is_card else "empty"
-        print(f"slot {index:2d}: spread {spread:6.1f}  {label}")
+        label = "card" if is_card else "blank"
+        print(f"card {index:2d} at x {card[0]}-{card[2]}: spread {spread:6.1f}  {label}")
         if is_card:
             occupied.append((index, crop))
 
-    if len(occupied) != len(cards):
+    if len(occupied) != len(cards_to_name):
         print(
-            f"Found {len(occupied)} occupied slots but {len(cards)} card names. "
-            "Pass one name per occupied slot, left to right, or recalibrate the hand region."
+            f"Found {len(occupied)} occupied cards but {len(cards_to_name)} card names. "
+            "Pass one name per occupied card, left to right, or recalibrate the hand region."
         )
         return 1
 
     TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
-    for (index, crop), code in zip(occupied, cards):
+    for (index, crop), code in zip(occupied, cards_to_name):
         path = TEMPLATES_DIR / f"{code}.png"
         if not cv2.imwrite(str(path), crop):
             print(f"Could not write {path}")
             return 1
-        print(f"Saved slot {index:2d} as {path}")
+        print(f"Saved card {index:2d} as {path}")
     return 0
 
 
@@ -280,7 +296,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     mode.add_argument(
         "--grab",
         action="store_true",
-        help="grab a frame from the phone and draw the regions preview",
+        help="grab a frame from the phone and draw the regions and card preview",
     )
     mode.add_argument(
         "--slice-hand",
