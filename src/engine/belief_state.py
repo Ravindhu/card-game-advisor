@@ -158,6 +158,8 @@ class BeliefState:
     def hand_size(self, seat: int) -> int:
         if seat == self._my_seat:
             return len(self._my_hand)
+        if self._hidden_stock:
+            return self._ruleset.hand_size
         return self._ruleset.hand_size - self._played_by_seat[seat]
 
     def voids_of(self, seat: int) -> frozenset[str]:
