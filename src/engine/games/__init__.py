@@ -2,6 +2,12 @@
 
 get_ruleset() returns the RuleSet for a game name. When no name is given it reads
 GAME_TYPE from the environment (or .env), defaulting to "callbreak".
+
+Supported games:
+- callbreak: 4 players, bidding, Spades trump
+- spades: 4 players in partnerships, Spades trump
+- 29: 4 players in partnerships, 32-card deck, trump declared by seat 0
+- rummy: 13-card Indian Rummy, 2 decks plus printed jokers
 """
 
 from __future__ import annotations
@@ -14,7 +20,9 @@ from dotenv import load_dotenv
 
 from src.engine.base_rules import RuleSet
 from src.engine.games.callbreak import CallbreakRules
+from src.engine.games.rummy import RummyRules
 from src.engine.games.spades import SpadesRules
+from src.engine.games.twenty_nine import TwentyNineRules
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_GAME = "callbreak"
@@ -23,6 +31,8 @@ GAME_TYPE_ENV = "GAME_TYPE"
 _REGISTRY: dict[str, Callable[[], RuleSet]] = {
     CallbreakRules.name: CallbreakRules,
     SpadesRules.name: SpadesRules,
+    TwentyNineRules.name: TwentyNineRules,
+    RummyRules.name: RummyRules,
 }
 
 
@@ -58,4 +68,6 @@ __all__ = [
     "get_ruleset",
     "CallbreakRules",
     "SpadesRules",
+    "TwentyNineRules",
+    "RummyRules",
 ]
