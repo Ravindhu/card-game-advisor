@@ -2,897 +2,705 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f5f6f8" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0f1214" media="(prefers-color-scheme: dark)">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="Card Advisor">
-<meta name="application-name" content="Card Advisor">
-<meta name="color-scheme" content="light dark">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Card Game Advisor</title>
 <style>
   :root {
-    color-scheme: light dark;
     --bg: #f5f6f8;
-    --fg: #1b1f24;
-    --muted: #5b6670;
     --panel: #ffffff;
-    --border: #d7dce2;
-    --accent: #1f6feb;
-    --accent-tint: #dbe9ff;
-    --good: #1a7f37;
-    --good-bg: #dafbe1;
-    --warn: #7d4e00;
-    --warn-bg: #fff8c5;
-    --bad: #b42318;
-    --bad-bg: #ffebe9;
-    --red-suit: #c62828;
-    --black-suit: #1b1f24;
-    --bar: #d0d7de;
-    --radius: 10px;
-    --touch: 42px;
-    --gap: 16px;
-    --gutter: 16px;
+    --ink: #1d2330;
+    --muted: #667085;
+    --line: #d9dde5;
+    --accent: #2f6fed;
+    --good: #1f9d55;
+    --warn: #b7791f;
+    --bad: #c53030;
+    --seen: #eceef2;
+    --unseen: #e3f4ea;
+    --radius: 12px;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
-      --bg: #0f1214;
-      --fg: #e6e9ec;
-      --muted: #9aa4ad;
-      --panel: #171b1f;
-      --border: #2c333a;
-      --accent: #58a6ff;
-      --accent-tint: #15304f;
-      --good: #3fb950;
-      --good-bg: #0f2d1a;
-      --warn: #e3b341;
-      --warn-bg: #2d2410;
-      --bad: #ff7b72;
-      --bad-bg: #3a1614;
-      --red-suit: #ff7b72;
-      --black-suit: #e6e9ec;
-      --bar: #2c333a;
+      --bg: #0f1218;
+      --panel: #171c26;
+      --ink: #e7eaf0;
+      --muted: #98a2b3;
+      --line: #2a3140;
+      --accent: #6b9cff;
+      --good: #48bb78;
+      --warn: #f6ad55;
+      --bad: #fc8181;
+      --seen: #1f2430;
+      --unseen: #17372a;
     }
   }
   :root[data-theme="dark"] {
-    --bg: #0f1214;
-    --fg: #e6e9ec;
-    --muted: #9aa4ad;
-    --panel: #171b1f;
-    --border: #2c333a;
-    --accent: #58a6ff;
-    --accent-tint: #15304f;
-    --good: #3fb950;
-    --good-bg: #0f2d1a;
-    --warn: #e3b341;
-    --warn-bg: #2d2410;
-    --bad: #ff7b72;
-    --bad-bg: #3a1614;
-    --red-suit: #ff7b72;
-    --black-suit: #e6e9ec;
-    --bar: #2c333a;
+    --bg: #0f1218;
+    --panel: #171c26;
+    --ink: #e7eaf0;
+    --muted: #98a2b3;
+    --line: #2a3140;
+    --accent: #6b9cff;
+    --good: #48bb78;
+    --warn: #f6ad55;
+    --bad: #fc8181;
+    --seen: #1f2430;
+    --unseen: #17372a;
   }
 
   * { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   body {
     margin: 0;
-    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     background: var(--bg);
-    color: var(--fg);
-    min-height: 100vh;
-    overflow-x: hidden;
-    padding-left: env(safe-area-inset-left);
-    padding-right: env(safe-area-inset-right);
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border: 0;
+    color: var(--ink);
+    font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   }
 
   header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
     display: flex;
     flex-wrap: wrap;
-    gap: 8px 12px;
+    gap: 10px;
     align-items: center;
-    padding: 12px var(--gutter);
-    border-bottom: 1px solid var(--border);
+    justify-content: space-between;
+    padding: 12px 16px;
     background: var(--panel);
-    padding-top: calc(12px + env(safe-area-inset-top));
+    border-bottom: 1px solid var(--line);
   }
-  h1 { font-size: 17px; margin: 0; }
-  h2 {
-    font-size: 14px;
-    margin: 0 0 10px;
-    color: var(--muted);
-    text-transform: uppercase;
-    letter-spacing: .04em;
-  }
-  .badge {
-    display: inline-block;
-    padding: 2px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    font-size: 13px;
-    white-space: nowrap;
-  }
-  .badge.connected { color: var(--good); border-color: var(--good); }
-  .badge.connecting { color: var(--warn); border-color: var(--warn); }
-  .badge.disconnected { color: var(--bad); border-color: var(--bad); }
-  #pipeline {
-    color: var(--muted);
-    font-size: 13px;
-    overflow-wrap: anywhere;
-    min-width: 0;
-  }
-  #updated {
-    color: var(--muted);
-    font-size: 13px;
-    margin-left: auto;
-    white-space: nowrap;
-  }
+  header h1 { font-size: 17px; margin: 0; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 
-  /* Layout tiers. Mobile is the base style. */
+  select, input, button {
+    font: inherit;
+    min-height: 42px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--ink);
+  }
+  input[type="number"] { width: 90px; }
+  input[type="checkbox"] { min-height: auto; width: 20px; height: 20px; }
+  button {
+    background: var(--accent);
+    color: #fff;
+    border-color: transparent;
+    cursor: pointer;
+    padding: 0 16px;
+    font-weight: 600;
+  }
+  label.inline { display: inline-flex; align-items: center; gap: 8px; min-height: 42px; }
+
+  .pill {
+    font-size: 13px;
+    padding: 6px 10px;
+    border-radius: 999px;
+    background: var(--seen);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .pill.ok { color: var(--good); }
+  .pill.warn { color: var(--warn); }
+  .pill.bad { color: var(--bad); }
+
   main {
     display: grid;
-    gap: var(--gap);
-    padding: var(--gutter);
-    padding-bottom: calc(var(--gutter) + env(safe-area-inset-bottom));
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      "solver"
-      "advice"
-      "board"
-      "override";
-    align-items: start;
+    gap: 14px;
+    grid-template-columns: 1fr;
+    max-width: 1400px;
+    margin: 0 auto;
+    padding: 14px 16px 28px;
   }
-  @media (min-width: 680px) and (max-width: 1024px) {
-    main {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-      grid-template-areas:
-        "solver advice"
-        "board board"
-        "override override";
-    }
+  @media (min-width: 680px) {
+    main { grid-template-columns: 1fr 1fr; }
+    .wide { grid-column: 1 / -1; }
   }
   @media (min-width: 1025px) {
-    main {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.1fr);
-      grid-template-areas:
-        "board solver advice"
-        "board solver override";
-      --gutter: 20px;
-    }
+    main { grid-template-columns: 1fr 1fr 1fr; }
   }
 
-  .area-board { grid-area: board; }
-  .area-solver { grid-area: solver; }
-  .area-advice { grid-area: advice; }
-  .area-override { grid-area: override; }
-
-  section {
+  .panel {
     background: var(--panel);
-    border: 1px solid var(--border);
+    border: 1px solid var(--line);
     border-radius: var(--radius);
     padding: 14px;
     min-width: 0;
   }
-  @media (min-width: 680px) {
-    section { padding: 16px; }
-  }
-
-  .row { margin-bottom: 14px; }
-  .label { color: var(--muted); font-size: 13px; margin-bottom: 4px; }
-  .cards { display: flex; flex-wrap: wrap; gap: 6px; min-height: 34px; }
-  .empty { color: var(--muted); font-style: italic; font-size: 13px; }
-
-  .card {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 40px;
-    min-height: 30px;
-    padding: 4px 8px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--bg);
-    font-weight: 600;
-    color: var(--black-suit);
-    font-variant-numeric: tabular-nums;
-  }
-  .card.red { color: var(--red-suit); }
-
-  .stat-row { display: flex; gap: 14px 18px; flex-wrap: wrap; }
-  .stat .value { font-size: 22px; font-weight: 600; }
-
-  .matrix-block { margin-top: 18px; }
-  .matrix-head {
+  .panel-head {
     display: flex;
     justify-content: space-between;
     align-items: baseline;
+    gap: 8px;
     flex-wrap: wrap;
-    gap: 4px 8px;
+    margin-bottom: 10px;
+  }
+  .panel h2 {
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+    color: var(--muted);
+    margin: 0;
+  }
+  .muted { color: var(--muted); font-size: 13px; }
+
+  .label { font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 42px; }
+  .chip {
+    min-width: 44px;
+    height: 42px;
+    padding: 0 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font-weight: 600;
+    background: var(--panel);
+  }
+  .chip.red { color: var(--bad); }
+  .chip.empty { color: var(--muted); font-weight: 400; border-style: dashed; }
+
+  .kv {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 6px 12px;
+    font-size: 14px;
+    margin-top: 6px;
+  }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; }
+
+  .move-row {
+    display: grid;
+    grid-template-columns: 56px 1fr 56px 64px;
+    gap: 10px;
+    align-items: center;
+    padding: 8px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
     margin-bottom: 8px;
   }
-  .matrix-head h2 { margin: 0; }
-  #matrix-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
-  .matrix {
+  .move-row.best { border: 2px solid var(--good); }
+  .move-row .move { font-weight: 700; font-size: 16px; }
+  .bar { height: 8px; background: var(--seen); border-radius: 4px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--accent); }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+  .badge {
+    display: inline-block;
+    font-size: 12px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: var(--seen);
+    color: var(--muted);
+  }
+  .badge.warn { color: var(--warn); }
+  .advice-move { font-size: 22px; font-weight: 700; margin: 4px 0 8px; }
+  .advice-text { margin: 0 0 8px; }
+  .risk { color: var(--warn); margin: 0; }
+
+  form.override { display: grid; gap: 10px; grid-template-columns: 1fr 1fr; }
+  form.override .full { grid-column: 1 / -1; }
+  form.override label.field { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+  form.override select, form.override input[type="text"] { width: 100%; }
+  form.override button { grid-column: 1 / -1; }
+
+  .matrix-wrap { overflow-x: auto; }
+  table.matrix {
     width: 100%;
     border-collapse: separate;
     border-spacing: 3px;
     table-layout: fixed;
   }
-  .matrix th.suit-row {
-    width: 24px;
-    padding: 0;
-    font-size: 15px;
+  table.matrix th {
+    font-size: 12px;
     font-weight: 600;
-    color: var(--black-suit);
+    color: var(--muted);
+    padding: 2px;
     text-align: center;
   }
-  .matrix th.suit-row.red { color: var(--red-suit); }
-  .matrix td { padding: 0; min-width: 0; }
-  .cell {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    height: 26px;
-    border-radius: 5px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    font-size: 12px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    color: var(--fg);
-    user-select: none;
-    overflow: hidden;
+  table.matrix th.suit { width: 32px; font-size: 16px; }
+  table.matrix th.suit.red { color: var(--bad); }
+  table.matrix td {
+    height: 46px;
+    text-align: center;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    padding: 0;
+    font-size: 13px;
+    font-weight: 700;
+    vertical-align: middle;
   }
-  .cell.red { color: var(--red-suit); }
-  .cell[data-state="unseen"] {
-    background: var(--accent-tint);
-    border-color: var(--accent);
-  }
-  .cell[data-state="seen"] {
-    color: var(--muted);
-    opacity: .45;
-    text-decoration: line-through;
-  }
-  .cell[data-state="seen"].red { color: var(--muted); }
-  .legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 14px;
-    margin: 10px 0 0;
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  table.matrix td[data-state="unseen"] { background: var(--unseen); }
+  table.matrix td[data-state="seen"] { background: var(--seen); color: var(--muted); opacity: .6; }
+  table.matrix td.red { color: var(--bad); }
+  table.matrix td.joker { font-size: 13px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--muted); }
   .swatch {
     display: inline-block;
     width: 14px;
     height: 14px;
     border-radius: 4px;
-    border: 1px solid var(--border);
-  }
-  .swatch.unseen { background: var(--accent-tint); border-color: var(--accent); }
-  .swatch.seen { background: var(--bg); opacity: .45; }
-
-  @media (max-width: 479px) {
-    .matrix { border-spacing: 2px; }
-    .matrix th.suit-row { width: 18px; font-size: 13px; }
-    .cell {
-      height: 23px;
-      font-size: 10px;
-      border-radius: 4px;
-    }
-    .legend { font-size: 11px; }
+    border: 1px solid var(--line);
+    vertical-align: -2px;
+    margin-right: 6px;
   }
 
-  ol.moves { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-  ol.moves li {
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 10px 12px;
-    min-width: 0;
-  }
-  ol.moves li.best { border-color: var(--good); background: var(--good-bg); }
-  .move-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .move-meta { color: var(--muted); font-size: 13px; }
-  .bar { height: 8px; border-radius: 4px; background: var(--bar); overflow: hidden; margin-top: 8px; }
-  .bar > span { display: block; height: 100%; background: var(--accent); width: 0; transition: width .2s ease; }
-  li.best .bar > span { background: var(--good); }
-
-  .advice-text { white-space: pre-wrap; margin: 8px 0; overflow-wrap: anywhere; }
-  .risk {
-    padding: 10px 12px;
-    border-radius: 8px;
-    background: var(--warn-bg);
-    color: var(--warn);
-    border: 1px solid var(--warn);
+  #toast {
+    position: fixed;
+    left: 50%;
+    bottom: 20px;
+    transform: translateX(-50%) translateY(120%);
+    max-width: calc(100% - 32px);
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: var(--ink);
+    color: var(--bg);
     font-size: 14px;
+    transition: transform .2s ease;
+    z-index: 5;
   }
-  .fallback {
-    padding: 10px 12px;
-    border-radius: 8px;
-    background: var(--bad-bg);
-    color: var(--bad);
-    border: 1px solid var(--bad);
-    font-size: 14px;
-  }
-  .pending { color: var(--muted); font-style: italic; }
+  #toast.show { transform: translateX(-50%) translateY(0); }
+  #toast.error { background: var(--bad); color: #fff; }
 
-  form.override { display: grid; gap: 12px; }
-  .field { display: grid; gap: 4px; }
-  label, .field span { font-size: 13px; color: var(--muted); }
-  .check {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-height: var(--touch);
-    font-size: 14px;
-    color: var(--fg);
-  }
-  .check input { width: 20px; height: 20px; margin: 0; flex: 0 0 auto; }
-  input, select, button {
-    font: inherit;
-    min-height: var(--touch);
-    padding: 8px 10px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--fg);
-    width: 100%;
-    min-width: 0;
-  }
-  input:focus-visible, select:focus-visible, button:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  button { cursor: pointer; touch-action: manipulation; }
-  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-  button:disabled { opacity: .5; cursor: not-allowed; }
-  #override-error { color: var(--bad); font-size: 13px; min-height: 18px; }
-  #override-note { color: var(--muted); font-size: 13px; min-height: 18px; }
-
-  @media (max-width: 479px) {
-    header { padding-left: 12px; padding-right: 12px; }
-    main { padding-left: 12px; padding-right: 12px; }
-    .buttons { grid-template-columns: 1fr; }
+  @media (max-width: 480px) {
+    body { font-size: 14px; }
+    main { padding: 10px 12px 24px; gap: 10px; }
+    .panel { padding: 10px; }
+    table.matrix { border-spacing: 2px; }
+    table.matrix td { font-size: 10px; height: 23px; }
+    table.matrix th { font-size: 10px; }
+    table.matrix th.suit { width: 22px; font-size: 13px; }
+    .move-row { grid-template-columns: 44px 1fr 48px; }
+    .move-row .bucket { display: none; }
+    .chip { min-width: 42px; height: 42px; }
+    form.override { grid-template-columns: 1fr; }
   }
 </style>
 </head>
 <body>
 
 <header>
-  <h1>Card Game Advisor</h1>
-  <span id="conn" class="badge connecting" role="status" aria-live="polite">Connecting…</span>
-  <span id="pipeline" aria-live="polite"></span>
-  <span id="updated"></span>
+  <div>
+    <h1>Card Game Advisor</h1>
+    <div class="muted" id="game-label">Waiting for game</div>
+  </div>
+  <div class="controls">
+    <label class="inline muted" for="game-select">Game</label>
+    <select id="game-select" aria-label="Select game">
+      <option value="callbreak">Callbreak</option>
+      <option value="spades">Partnership Spades</option>
+      <option value="29">28/29 (Twenty-Nine)</option>
+      <option value="rummy">13-Card Indian Rummy</option>
+    </select>
+    <span class="pill" id="conn-pill">Connecting…</span>
+    <span class="pill" id="status-pill">Starting</span>
+  </div>
 </header>
 
 <main>
-  <section class="area-solver" aria-labelledby="solver-title">
-    <h2 id="solver-title">Solver: top moves</h2>
-    <div id="solver-empty" class="empty">Waiting for a turn…</div>
-    <ol id="moves" class="moves" aria-label="Ranked moves"></ol>
+  <section class="panel" aria-labelledby="board-title">
+    <div class="panel-head">
+      <h2 id="board-title">Board</h2>
+      <span class="muted" id="turn-text">—</span>
+    </div>
+    <div class="label">My hand</div>
+    <div class="chips" id="hand"></div>
+    <div class="label">Table</div>
+    <div class="chips" id="table"></div>
+    <div class="label">Discard top</div>
+    <div class="chips" id="discard"></div>
+    <dl class="kv">
+      <dt>Active seat</dt><dd id="active-seat">—</dd>
+      <dt>Unseen cards</dt><dd id="unseen-total">—</dd>
+    </dl>
   </section>
 
-  <section class="area-advice" aria-labelledby="advice-title">
-    <h2 id="advice-title">Claude strategy</h2>
-    <div id="advice">
-      <p class="pending">Waiting for a turn…</p>
+  <section class="panel" aria-labelledby="solver-title">
+    <div class="panel-head">
+      <h2 id="solver-title">Solver</h2>
+      <span class="muted">Local search</span>
     </div>
+    <div id="solver"><p class="muted">No solver result yet.</p></div>
   </section>
 
-  <section class="area-board" aria-labelledby="board-title">
-    <h2 id="board-title">Mirrored board</h2>
-
-    <div class="row">
-      <div class="label">My hand</div>
-      <div id="hand" class="cards"></div>
+  <section class="panel" aria-labelledby="advice-title">
+    <div class="panel-head">
+      <h2 id="advice-title">Claude strategy</h2>
+      <span class="muted" id="advice-source"></span>
     </div>
-
-    <div class="row">
-      <div class="label">Table</div>
-      <div id="table" class="cards"></div>
-    </div>
-
-    <div class="row">
-      <div class="label">Discard top</div>
-      <div id="discard" class="cards"></div>
-    </div>
-
-    <div class="row stat-row">
-      <div class="stat">
-        <div class="label">Active seat</div>
-        <div id="seat" class="value">–</div>
-      </div>
-      <div class="stat">
-        <div class="label">My turn</div>
-        <div id="turn" class="value">–</div>
-      </div>
-      <div class="stat">
-        <div class="label">Unseen cards</div>
-        <div id="unseen" class="value">–</div>
-      </div>
-    </div>
-
-    <div class="matrix-block">
-      <div class="matrix-head">
-        <h2 id="matrix-title">Remaining cards</h2>
-        <span id="matrix-count">Unseen: –</span>
-      </div>
-      <table class="matrix" aria-labelledby="matrix-title">
-        <caption class="sr-only">Remaining cards by suit and rank</caption>
-        <tbody id="matrix-body"></tbody>
-      </table>
-      <div class="legend">
-        <span><i class="swatch unseen" aria-hidden="true"></i>Unseen (may be in an opponent's hand)</span>
-        <span><i class="swatch seen" aria-hidden="true"></i>Played or in my hand</span>
-      </div>
-    </div>
+    <div id="advice"><p class="muted">Waiting for Claude.</p></div>
   </section>
 
-  <section class="area-override" aria-labelledby="override-title">
-    <h2 id="override-title">Manual card override</h2>
-    <form id="override-form" class="override" novalidate>
-      <div class="field">
-        <label for="zone">Zone</label>
-        <select id="zone" name="zone">
+  <section class="panel" aria-labelledby="override-title">
+    <div class="panel-head">
+      <h2 id="override-title">Manual override</h2>
+    </div>
+    <form class="override" id="override-form" autocomplete="off">
+      <label class="field">Action
+        <select id="ov-action">
+          <option value="set">Set card</option>
+          <option value="remove">Remove card</option>
+        </select>
+      </label>
+      <label class="field">Zone
+        <select id="ov-zone">
           <option value="my_hand">My hand</option>
           <option value="table_cards">Table</option>
           <option value="discard_top">Discard top</option>
         </select>
-      </div>
-      <div class="field">
-        <label for="card">Card (for example AS, 10H, KD)</label>
-        <input id="card" name="card" type="text" autocomplete="off" autocapitalize="characters"
-               spellcheck="false" maxlength="3" placeholder="AS">
-      </div>
-      <div class="field">
-        <label for="slot-index">Slot index (0 = leftmost, blank = skip template save)</label>
-        <input id="slot-index" name="slot_index" type="number" inputmode="numeric"
-               min="0" max="12" step="1" placeholder="e.g. 0">
-      </div>
-      <label class="check" for="save-template">
-        <input id="save-template" name="save_template" type="checkbox" checked>
-        Save corner as template
       </label>
-      <div class="buttons">
-        <button type="button" id="btn-set" class="primary">Set card</button>
-        <button type="button" id="btn-remove">Remove card</button>
-      </div>
-      <div id="override-error" role="alert"></div>
-      <div id="override-note" aria-live="polite"></div>
+      <label class="field full">Card (e.g. AS, 10D, PJ)
+        <input type="text" id="ov-card" maxlength="3" placeholder="AS" autocapitalize="characters" spellcheck="false">
+      </label>
+      <label class="field">Slot (0–12, optional)
+        <input type="number" id="ov-slot" min="0" max="12" inputmode="numeric" placeholder="auto">
+      </label>
+      <label class="field inline full">
+        <input type="checkbox" id="ov-save"> Save as template for this slot
+      </label>
+      <button type="submit">Apply</button>
     </form>
+  </section>
+
+  <section class="panel wide" aria-labelledby="matrix-title">
+    <div class="panel-head">
+      <h2 id="matrix-title">Remaining cards</h2>
+      <span class="muted" id="matrix-meta">—</span>
+    </div>
+    <div class="legend" style="margin-bottom:10px">
+      <span><span class="swatch" style="background:var(--unseen)"></span>Unseen</span>
+      <span><span class="swatch" style="background:var(--seen)"></span>Seen or played</span>
+      <span>×n = copies still unseen</span>
+    </div>
+    <div class="matrix-wrap">
+      <table class="matrix" id="matrix" aria-label="Remaining cards by suit and rank"></table>
+    </div>
   </section>
 </main>
 
+<div id="toast" role="status" aria-live="polite"></div>
+
 <script>
-(function () {
+(() => {
   "use strict";
 
-  const SUIT_SYMBOL = { S: "♠", H: "♥", D: "♦", C: "♣" };
-  const SUIT_NAME = { S: "spades", H: "hearts", D: "diamonds", C: "clubs" };
-  const SUIT_ORDER = ["S", "H", "D", "C"];
-  const RANK_ORDER = ["A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "2"];
-  const RED_SUITS = new Set(["H", "D"]);
+  const WS_PATH = "/ws";
   const CARD_PATTERN = /^(?:(10|[2-9JQKA])[SHDC]|PJ)$/;
-  const ZONE_LABELS = { my_hand: "My hand", table_cards: "Table", discard_top: "Discard top" };
-  const MAX_SLOT_INDEX = 12;
-  const MAX_RETRY_DELAY_MS = 10000;
+  const SUIT_SYMBOL = { S: "♠", H: "♥", D: "♦", C: "♣" };
+  const RED_SUITS = new Set(["H", "D"]);
+  const GAME_LABELS = {
+    callbreak: "Callbreak",
+    spades: "Partnership Spades",
+    "29": "28/29 (Twenty-Nine)",
+    rummy: "13-Card Indian Rummy",
+  };
+  const GOOD_STATUS = new Set(["streaming", "demo", "template_saved", "game_switched"]);
+  const BAD_STATUS = new Set(["error", "stalled", "stopped"]);
 
-  const el = {
-    conn: document.getElementById("conn"),
-    pipeline: document.getElementById("pipeline"),
-    updated: document.getElementById("updated"),
-    hand: document.getElementById("hand"),
-    table: document.getElementById("table"),
-    discard: document.getElementById("discard"),
-    seat: document.getElementById("seat"),
-    turn: document.getElementById("turn"),
-    unseen: document.getElementById("unseen"),
-    matrixBody: document.getElementById("matrix-body"),
-    matrixCount: document.getElementById("matrix-count"),
-    solverEmpty: document.getElementById("solver-empty"),
-    moves: document.getElementById("moves"),
-    advice: document.getElementById("advice"),
-    zone: document.getElementById("zone"),
-    card: document.getElementById("card"),
-    slotIndex: document.getElementById("slot-index"),
-    saveTemplate: document.getElementById("save-template"),
-    btnSet: document.getElementById("btn-set"),
-    btnRemove: document.getElementById("btn-remove"),
-    overrideError: document.getElementById("override-error"),
-    overrideNote: document.getElementById("override-note"),
+  const $ = (id) => document.getElementById(id);
+
+  const state = {
+    game: null,
+    board: null,
+    boardKey: null,
+    unseen: {},
+    unseenTotal: null,
   };
 
-  let socket = null;
-  let retryDelayMs = 1000;
+  let ws = null;
+  let retries = 0;
+  let toastTimer = null;
 
-  /* Matrix cells keyed by card code, for example "AS" or "10H". */
-  const matrixCells = new Map();
-
-  function setConnection(state, text) {
-    el.conn.className = "badge " + state;
-    el.conn.textContent = text;
-    setOverrideEnabled(state === "connected");
-  }
-
-  function setOverrideEnabled(enabled) {
-    el.btnSet.disabled = !enabled;
-    el.btnRemove.disabled = !enabled;
-  }
-
-  function touchUpdated(tsMs) {
-    const when = tsMs ? new Date(tsMs) : new Date();
-    el.updated.textContent = "Updated " + when.toLocaleTimeString();
-  }
-
-  function cardElement(code) {
-    const span = document.createElement("span");
-    const rank = code.slice(0, -1);
-    const suit = code.slice(-1).toUpperCase();
-    const known = SUIT_SYMBOL[suit] !== undefined;
-    span.className = "card" + (known && RED_SUITS.has(suit) ? " red" : "");
-    span.textContent = known ? rank + SUIT_SYMBOL[suit] : code;
-    span.setAttribute(
-      "aria-label",
-      known ? rank + " of " + SUIT_NAME[suit] : String(code)
-    );
-    return span;
-  }
-
-  function renderCards(container, codes, emptyText) {
-    container.replaceChildren();
-    const list = Array.isArray(codes) ? codes : [];
-    if (list.length === 0) {
-      const none = document.createElement("span");
-      none.className = "empty";
-      none.textContent = emptyText;
-      container.appendChild(none);
-      return;
+  function h(tag, attrs, ...kids) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs || {})) {
+      if (value === null || value === undefined || value === false) continue;
+      if (key === "class") node.className = value;
+      else if (key === "style") node.setAttribute("style", value);
+      else if (key.startsWith("data-") || key === "title" || key === "aria-label") {
+        node.setAttribute(key, value);
+      } else node[key] = value;
     }
-    list.forEach((code) => container.appendChild(cardElement(String(code))));
-  }
-
-  function cellLabel(rank, suit, state) {
-    const description = {
-      unseen: "unseen, may be in an opponent's hand",
-      seen: "played or in my hand",
-      unknown: "status unknown",
-    }[state];
-    return rank + " of " + SUIT_NAME[suit] + ", " + description;
-  }
-
-  /* Builds the 4 x 13 grid once. Cell states are updated later by renderMatrix(). */
-  function buildMatrix() {
-    el.matrixBody.replaceChildren();
-    matrixCells.clear();
-
-    SUIT_ORDER.forEach((suit) => {
-      const isRed = RED_SUITS.has(suit);
-      const tr = document.createElement("tr");
-
-      const header = document.createElement("th");
-      header.scope = "row";
-      header.className = "suit-row" + (isRed ? " red" : "");
-      header.textContent = SUIT_SYMBOL[suit];
-      header.setAttribute("aria-label", SUIT_NAME[suit]);
-      tr.appendChild(header);
-
-      RANK_ORDER.forEach((rank) => {
-        const code = rank + suit;
-        const td = document.createElement("td");
-        const cell = document.createElement("span");
-        cell.className = "cell" + (isRed ? " red" : "");
-        cell.dataset.code = code;
-        cell.dataset.state = "unknown";
-        cell.textContent = rank;
-        cell.setAttribute("aria-label", cellLabel(rank, suit, "unknown"));
-        td.appendChild(cell);
-        tr.appendChild(td);
-        matrixCells.set(code, cell);
-      });
-
-      el.matrixBody.appendChild(tr);
-    });
-  }
-
-  /* unseen: array of card codes still unseen, or null when the board is not known yet. */
-  function renderMatrix(unseen) {
-    if (!Array.isArray(unseen)) {
-      matrixCells.forEach((cell, code) => {
-        cell.dataset.state = "unknown";
-        cell.setAttribute("aria-label", cellLabel(code.slice(0, -1), code.slice(-1), "unknown"));
-      });
-      el.matrixCount.textContent = "Unseen: –";
-      return;
+    for (const kid of kids.flat()) {
+      if (kid === null || kid === undefined || kid === false) continue;
+      node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
     }
-
-    const unseenSet = new Set(unseen.map((code) => String(code).trim().toUpperCase()));
-    let count = 0;
-    matrixCells.forEach((cell, code) => {
-      const state = unseenSet.has(code) ? "unseen" : "seen";
-      if (state === "unseen") count += 1;
-      cell.dataset.state = state;
-      cell.setAttribute("aria-label", cellLabel(code.slice(0, -1), code.slice(-1), state));
-    });
-    el.matrixCount.textContent = "Unseen: " + count + " of " + matrixCells.size;
+    return node;
   }
 
-  function renderBoard(p) {
-    renderCards(el.hand, p.my_hand, "No cards");
-    renderCards(el.table, p.table_cards, "Empty");
-    renderCards(el.discard, p.discard_top ? [p.discard_top] : [], "None");
-    el.seat.textContent = p.active_seat !== undefined && p.active_seat !== null
-      ? String(p.active_seat) : "–";
-    el.turn.textContent = p.is_my_turn === true ? "Yes" : p.is_my_turn === false ? "No" : "–";
-    el.unseen.textContent = p.unseen_count !== undefined && p.unseen_count !== null
-      ? String(p.unseen_count) : "–";
-    renderMatrix(Array.isArray(p.unseen_cards) ? p.unseen_cards : null);
+  function replaceChildren(container, ...nodes) {
+    container.replaceChildren(...nodes.flat().filter(Boolean));
   }
 
-  function renderSolver(p) {
-    const moves = Array.isArray(p.top_moves) ? p.top_moves : [];
-    el.moves.replaceChildren();
-    el.solverEmpty.hidden = moves.length > 0;
-
-    moves.forEach((m, index) => {
-      const li = document.createElement("li");
-      if (index === 0) li.className = "best";
-
-      const head = document.createElement("div");
-      head.className = "move-head";
-      const name = document.createElement("strong");
-      name.appendChild(cardElement(String(m.move)));
-      const pct = document.createElement("span");
-      const winPct = Math.round(Number(m.win_prob) * 1000) / 10;
-      pct.textContent = winPct.toFixed(1) + "% win";
-      head.appendChild(name);
-      head.appendChild(pct);
-
-      const meta = document.createElement("div");
-      meta.className = "move-meta";
-      meta.textContent = "EV " + Number(m.ev).toFixed(2) + (index === 0 ? " · best" : "");
-
-      const bar = document.createElement("div");
-      bar.className = "bar";
-      bar.setAttribute("role", "img");
-      bar.setAttribute("aria-label", winPct.toFixed(1) + " percent win probability");
-      const fill = document.createElement("span");
-      fill.style.width = Math.max(0, Math.min(100, winPct)) + "%";
-      bar.appendChild(fill);
-
-      li.appendChild(head);
-      li.appendChild(meta);
-      li.appendChild(bar);
-      el.moves.appendChild(li);
-    });
+  function toast(message, kind) {
+    const el = $("toast");
+    el.textContent = message;
+    el.className = kind === "error" ? "show error" : "show";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.className = ""; }, 4000);
   }
 
-  function renderPending() {
-    el.advice.replaceChildren();
-    const p = document.createElement("p");
-    p.className = "pending";
-    p.textContent = "Claude is analyzing this turn…";
-    el.advice.appendChild(p);
+  function setPill(id, text, tone) {
+    const el = $(id);
+    el.textContent = text;
+    el.className = "pill" + (tone ? " " + tone : "");
   }
 
-  function renderAdvice(p) {
-    el.advice.replaceChildren();
-
-    const move = document.createElement("div");
-    move.className = "label";
-    move.textContent = "Recommended move";
-    el.advice.appendChild(move);
-
-    const moveCard = document.createElement("div");
-    moveCard.className = "cards";
-    if (p.recommended_move) {
-      moveCard.appendChild(cardElement(String(p.recommended_move)));
-    } else {
-      const none = document.createElement("span");
-      none.className = "empty";
-      none.textContent = "No move given";
-      moveCard.appendChild(none);
+  function send(message) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(message));
+      return true;
     }
-    el.advice.appendChild(moveCard);
-
-    const reason = document.createElement("p");
-    reason.className = "advice-text";
-    reason.textContent = p.reason || "";
-    el.advice.appendChild(reason);
-
-    if (p.risk_warning) {
-      const risk = document.createElement("div");
-      risk.className = "risk";
-      risk.setAttribute("role", "note");
-      risk.textContent = "Risk: " + p.risk_warning;
-      el.advice.appendChild(risk);
-    }
-
-    if (p.fallback) {
-      const fb = document.createElement("div");
-      fb.className = "fallback";
-      fb.setAttribute("role", "alert");
-      fb.textContent = "Claude's move was not legal, so the solver's top move is shown.";
-      el.advice.appendChild(fb);
-    }
-  }
-
-  function handleEnvelope(env) {
-    const p = env.payload || {};
-    switch (env.type) {
-      case "status":
-        el.pipeline.textContent = [p.state, p.detail].filter(Boolean).join(": ");
-        break;
-      case "board_state":
-        renderBoard(p);
-        touchUpdated(env.ts_ms);
-        break;
-      case "solver_top":
-        renderSolver(p);
-        renderPending();
-        touchUpdated(env.ts_ms);
-        break;
-      case "claude_advice":
-        renderAdvice(p);
-        touchUpdated(env.ts_ms);
-        break;
-      default:
-        break;
-    }
-  }
-
-  function scheduleRetry() {
-    const delay = retryDelayMs;
-    retryDelayMs = Math.min(retryDelayMs * 2, MAX_RETRY_DELAY_MS);
-    setTimeout(connect, delay);
+    toast("Not connected to the advisor yet", "error");
+    return false;
   }
 
   function connect() {
     const scheme = location.protocol === "https:" ? "wss" : "ws";
-    setConnection("connecting", "Connecting…");
-    socket = new WebSocket(scheme + "://" + location.host + "/ws");
+    ws = new WebSocket(`${scheme}://${location.host}${WS_PATH}`);
 
-    socket.onopen = () => {
-      retryDelayMs = 1000;
-      setConnection("connected", "Connected");
+    ws.onopen = () => {
+      retries = 0;
+      setPill("conn-pill", "Connected", "ok");
     };
-
-    socket.onmessage = (event) => {
-      let env;
-      try {
-        env = JSON.parse(event.data);
-      } catch (err) {
-        return;
-      }
-      handleEnvelope(env);
+    ws.onmessage = (event) => {
+      let envelope;
+      try { envelope = JSON.parse(event.data); } catch { return; }
+      try { dispatch(envelope); } catch (err) { console.error(err); }
     };
-
-    socket.onclose = () => {
-      setConnection("disconnected", "Disconnected, retrying…");
-      scheduleRetry();
+    ws.onclose = () => {
+      setPill("conn-pill", "Reconnecting…", "bad");
+      const delay = Math.min(10000, 500 * 2 ** retries);
+      retries += 1;
+      setTimeout(connect, delay);
     };
-
-    socket.onerror = () => {
-      if (socket) socket.close();
-    };
+    ws.onerror = () => { ws.close(); };
   }
 
-  function normalizeCard(raw) {
-    return String(raw || "").trim().toUpperCase();
+  function dispatch(envelope) {
+    const payload = envelope.payload ?? {};
+    switch (envelope.type) {
+      case "game": applyGame(payload); break;
+      case "board_state": applyBoard(payload); break;
+      case "solver_top": renderSolver(Array.isArray(payload) ? payload : (payload.top_3 ?? [])); break;
+      case "claude_advice": renderAdvice(payload); break;
+      case "status": applyStatus(payload); break;
+      default: break;
+    }
   }
 
-  /* Returns an integer slot index, null when blank, or undefined when invalid. */
-  function readSlotIndex() {
-    const raw = el.slotIndex.value.trim();
-    if (raw === "") return null;
-    if (!/^\d+$/.test(raw)) return undefined;
-    const value = Number(raw);
-    if (value < 0 || value > MAX_SLOT_INDEX) return undefined;
-    return value;
+  function countCards(list) {
+    const counts = {};
+    for (const raw of list || []) {
+      const code = String(raw).trim().toUpperCase();
+      counts[code] = (counts[code] || 0) + 1;
+    }
+    return counts;
   }
 
-  function sendOverride(action) {
-    el.overrideError.textContent = "";
-    el.overrideNote.textContent = "";
+  function cardNode(code, extraClass) {
+    const suit = code === "PJ" ? "" : code.slice(-1);
+    const cls = ["chip", RED_SUITS.has(suit) ? "red" : "", extraClass || ""].join(" ").trim();
+    return h("span", { class: cls }, code);
+  }
 
-    const card = normalizeCard(el.card.value);
-    if (action === "set" && !CARD_PATTERN.test(card)) {
-      el.overrideError.textContent = "Enter a valid card such as AS, 10H or KD.";
-      el.card.focus();
-      return;
-    }
-    if (action === "remove" && card !== "" && !CARD_PATTERN.test(card)) {
-      el.overrideError.textContent = "Enter a valid card to remove, or leave it empty to clear the zone.";
-      el.card.focus();
-      return;
-    }
+  function applyGame(game) {
+    state.game = game;
+    const label = game.label || GAME_LABELS[game.name] || game.name;
+    $("game-label").textContent = `${label} · ${game.hand_size} cards each`;
 
-    const slotIndex = readSlotIndex();
-    if (slotIndex === undefined) {
-      el.overrideError.textContent = "Slot index must be a whole number from 0 to " + MAX_SLOT_INDEX + ", or blank.";
-      el.slotIndex.focus();
-      return;
-    }
+    const select = $("game-select");
+    if (game.name && select.value !== game.name) select.value = game.name;
 
-    const saveTemplate = el.saveTemplate.checked && slotIndex !== null;
-    if (action === "set" && saveTemplate && el.zone.value === "discard_top") {
-      el.overrideError.textContent = "Template capture works on hand and table cards. Use a blank slot index for discard.";
-      el.slotIndex.focus();
-      return;
+    renderMatrix();
+  }
+
+  function applyBoard(board) {
+    const key = JSON.stringify([board.my_hand, board.table_cards, board.discard_top]);
+    if (key !== state.boardKey) {
+      state.boardKey = key;
+      renderSolver([]);
+      renderAdvice(null);
     }
 
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
-      el.overrideError.textContent = "Not connected to the advisor.";
+    state.board = board;
+    const unseenList = Array.isArray(board.unseen_cards) ? board.unseen_cards : null;
+    state.unseen = countCards(unseenList);
+    state.unseenTotal = board.unseen_count ?? (unseenList ? unseenList.length : null);
+
+    renderBoard();
+    renderMatrix();
+  }
+
+  function renderBoard() {
+    const b = state.board;
+    if (!b) return;
+
+    replaceChildren($("hand"), (b.my_hand || []).map((c) => cardNode(c)),
+      (b.my_hand || []).length ? null : h("span", { class: "chip empty" }, "none"));
+    replaceChildren($("table"), (b.table_cards || []).map((c) => cardNode(c)),
+      (b.table_cards || []).length ? null : h("span", { class: "chip empty" }, "none"));
+    replaceChildren($("discard"), b.discard_top
+      ? cardNode(b.discard_top)
+      : h("span", { class: "chip empty" }, "none"));
+
+    let turn = "—";
+    if (b.is_my_turn === true) turn = "Your turn";
+    else if (b.is_my_turn === false) turn = "Waiting";
+    $("turn-text").textContent = turn;
+    $("active-seat").textContent = b.active_seat ?? "—";
+    $("unseen-total").textContent = state.unseenTotal ?? "—";
+  }
+
+  function renderMatrix() {
+    const table = $("matrix");
+    const game = state.game;
+    if (!game) {
+      replaceChildren(table);
+      $("matrix-meta").textContent = "Waiting for game";
       return;
     }
 
-    const message = {
+    const ranks = game.ranks || [];
+    const suits = game.suits || [];
+    const copies = game.deck_copies || 1;
+    const showCopies = copies > 1;
+
+    const head = h("thead", null,
+      h("tr", null,
+        h("th", { class: "suit" }, ""),
+        ranks.map((r) => h("th", null, r))));
+
+    const rows = suits.map((suit) => {
+      const red = RED_SUITS.has(suit);
+      return h("tr", null,
+        h("th", { class: "suit" + (red ? " red" : ""), "aria-label": suit }, SUIT_SYMBOL[suit] || suit),
+        ranks.map((rank) => {
+          const code = rank + suit;
+          const count = state.unseen[code] || 0;
+          const unseen = count > 0;
+          const text = unseen && showCopies ? `×${count}` : "";
+          return h("td", {
+            "data-state": unseen ? "unseen" : "seen",
+            class: red ? "red" : "",
+            title: `${code}: ${count} unseen`,
+          }, text);
+        }));
+    });
+
+    const body = h("tbody", null, rows);
+
+    if (game.uses_jokers) {
+      const jokers = state.unseen.PJ || 0;
+      body.append(h("tr", null,
+        h("th", { class: "suit" }, "PJ"),
+        h("td", {
+          colSpan: ranks.length || 1,
+          class: "joker",
+          "data-state": jokers > 0 ? "unseen" : "seen",
+          title: `Printed jokers unseen: ${jokers}`,
+        }, jokers > 0 ? `Printed joker ×${jokers}` : "None unseen")));
+    }
+
+    replaceChildren(table, head, body);
+
+    const total = state.unseenTotal;
+    $("matrix-meta").textContent =
+      `${total ?? "—"} unseen of ${game.deck_size ?? "—"} in deck` +
+      (showCopies ? ` · ${copies} copies each` : "");
+  }
+
+  function renderSolver(list) {
+    const container = $("solver");
+    if (!list || list.length === 0) {
+      replaceChildren(container, h("p", { class: "muted" }, "No solver result yet."));
+      return;
+    }
+    const rows = list.map((item, index) => {
+      const pct = Math.round((item.win_prob ?? 0) * 100);
+      const ev = typeof item.ev === "number" ? item.ev.toFixed(2) : "—";
+      return h("div", { class: "move-row" + (index === 0 ? " best" : "") },
+        h("span", { class: "move" }, item.move),
+        h("div", { class: "bar", role: "img", "aria-label": `${pct}% win probability` },
+          h("i", { style: `width:${Math.max(0, Math.min(100, pct))}%` })),
+        h("span", { class: "num" }, `${pct}%`),
+        h("span", { class: "num bucket muted" }, `EV ${ev}`));
+    });
+    replaceChildren(container, rows);
+  }
+
+  function renderAdvice(advice) {
+    const container = $("advice");
+    if (!advice) {
+      replaceChildren(container, h("p", { class: "muted" }, "Waiting for Claude."));
+      $("advice-source").textContent = "";
+      return;
+    }
+    $("advice-source").textContent = advice.fallback ? "Solver fallback" : "Claude";
+    replaceChildren(container,
+      h("div", { class: "advice-move" }, advice.recommended_move ?? "—"),
+      h("p", { class: "advice-text" }, advice.reason ?? ""),
+      advice.risk_warning ? h("p", { class: "risk" }, "⚠ " + advice.risk_warning) : null,
+      advice.fallback
+        ? h("span", { class: "badge warn" }, "Claude's move was illegal; solver move shown")
+        : null);
+  }
+
+  function applyStatus(payload) {
+    const kind = payload.state ?? payload.kind ?? payload.status ?? "info";
+    const detail = payload.detail ?? payload.message ?? payload.reason ?? "";
+    const tone = GOOD_STATUS.has(kind) ? "ok" : BAD_STATUS.has(kind) ? "bad" : "warn";
+    setPill("status-pill", detail ? `${kind}: ${detail}` : kind, tone);
+
+    if (kind === "error" || kind === "template_saved" || kind === "game_switched") {
+      toast(detail || kind, kind === "error" ? "error" : undefined);
+    }
+  }
+
+  $("game-select").addEventListener("change", (event) => {
+    send({ type: "switch_game", game: event.target.value });
+  });
+
+  $("override-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const action = $("ov-action").value;
+    const zone = $("ov-zone").value;
+    const card = $("ov-card").value.trim().toUpperCase();
+    const slotRaw = $("ov-slot").value.trim();
+    const slot = slotRaw === "" ? null : Number(slotRaw);
+
+    if (action === "set" && !card) {
+      toast("Enter a card to set", "error");
+      return;
+    }
+    if (card && !CARD_PATTERN.test(card)) {
+      toast(`Invalid card: ${card}`, "error");
+      return;
+    }
+    if (slot !== null && (!Number.isInteger(slot) || slot < 0 || slot > 12)) {
+      toast("Slot must be a whole number from 0 to 12", "error");
+      return;
+    }
+
+    const save = $("ov-save").checked && action === "set" && card !== "" && slot !== null;
+    const sent = send({
       type: "manual_override",
-      action: action,
-      zone: el.zone.value,
-      card: card === "" ? null : card,
-      slot_index: slotIndex,
-      save_template: saveTemplate,
-    };
-    socket.send(JSON.stringify(message));
-
-    const zoneLabel = ZONE_LABELS[el.zone.value] || el.zone.value;
-    const verb = action === "set" ? "Set" : "Removed";
-    let note = verb + (card ? " " + card : " all cards") + " in " + zoneLabel + ".";
-    if (saveTemplate && action === "set") {
-      note += " Saving the corner as a template.";
-    }
-    note += " Waiting for the board to update.";
-    el.overrideNote.textContent = note;
-
-    el.card.value = "";
-    el.slotIndex.value = "";
-    el.saveTemplate.checked = true;
-    el.card.focus();
-  }
-
-  el.card.addEventListener("input", () => {
-    el.card.value = el.card.value.toUpperCase();
-    el.overrideError.textContent = "";
-  });
-
-  el.card.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      sendOverride("set");
+      action,
+      zone,
+      card: card || null,
+      slot_index: slot,
+      save_template: save,
+    });
+    if (sent) {
+      $("ov-card").value = "";
+      $("ov-card").focus();
     }
   });
 
-  el.slotIndex.addEventListener("input", () => {
-    el.overrideError.textContent = "";
-    el.saveTemplate.checked = el.slotIndex.value.trim() !== "";
-  });
-
-  el.btnSet.addEventListener("click", () => sendOverride("set"));
-  el.btnRemove.addEventListener("click", () => sendOverride("remove"));
-
-  setOverrideEnabled(false);
-  renderCards(el.hand, [], "No cards");
-  renderCards(el.table, [], "Empty");
-  renderCards(el.discard, [], "None");
-  buildMatrix();
-  renderMatrix(null);
+  renderMatrix();
   connect();
 })();
 </script>
