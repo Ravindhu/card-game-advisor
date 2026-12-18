@@ -489,7 +489,7 @@
   const SUIT_ORDER = ["S", "H", "D", "C"];
   const RANK_ORDER = ["A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "2"];
   const RED_SUITS = new Set(["H", "D"]);
-  const CARD_PATTERN = /^(10|[2-9JQKA])[SHDC]$/;
+  const CARD_PATTERN = /^(?:(10|[2-9JQKA])[SHDC]|PJ)$/;
   const ZONE_LABELS = { my_hand: "My hand", table_cards: "Table", discard_top: "Discard top" };
   const MAX_SLOT_INDEX = 12;
   const MAX_RETRY_DELAY_MS = 10000;
