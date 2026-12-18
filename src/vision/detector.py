@@ -4,7 +4,8 @@ Reads the observed game state from one phone frame:
 - Skips matching when the frame is static compared with the last processed frame.
 - Finds card slots. "dynamic_row" regions are segmented from the card faces, so fanned
   and overlapping cards are split. "horizontal_row" regions use fixed equal slots.
-- Matches each rank/suit corner against templates at several scales.
+- Matches each rank/suit corner against templates at several scales. Templates may be
+  standard cards (for example AS.png) or printed jokers (PJ.png).
 - Returns an ObservedState whose confidence is the lowest per-card match score, so that
   a single unreadable card lowers confidence and can trigger the vision fallback.
 - Saves a card's corner as a template and reloads the template bank at runtime, so a
@@ -30,7 +31,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ROIS_PATH = PROJECT_ROOT / "config" / "rois.json"
 TEMPLATES_DIR = PROJECT_ROOT / "config" / "templates"
 
-CARD_RE = re.compile(r"^(10|[2-9JQKA])[SHDC]$")
+CARD_RE = re.compile(r"^(?:(10|[2-9JQKA])[SHDC]|PJ)$")
 CARD_REGIONS = ("hand", "table", "discard")
 REQUIRED_REGIONS = ("hand", "table", "discard", "turn_indicator", "seat_badges")
 VALID_LAYOUTS = ("horizontal_row", "single", "dynamic_row")
@@ -401,7 +402,7 @@ def save_slot_template(
     """Save the grayscale rank/suit corner of one detected card as a template.
 
     `slot_index` counts the cards that find_card_slots() returns for `zone`, from
-    left to right, starting at 0.
+    left to right, starting at 0. Card codes may be standard cards or "PJ".
     """
     if zone not in CARD_REGIONS:
         raise ValueError(f"zone must be one of {', '.join(CARD_REGIONS)}")
