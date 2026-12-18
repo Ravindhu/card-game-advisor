@@ -10,7 +10,7 @@ Live pipeline, per frame:
 3. On LOW_CONFIDENCE, run ClaudeVision in the background. Its readings go back
    through the reconciler.
 4. On confirmed changes, update the public game state, the voids, and the BeliefState,
-   then push board_state.
+   then push board_state, including the exact list of unseen cards.
 5. On the local player's turn, run the solver in a thread (push solver_top), then ask
    ClaudeBrain for advice (push claude_advice). A board change cancels stale work.
 
@@ -28,7 +28,7 @@ import random
 import re
 import time
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, AsyncIterator, Optional
 
@@ -42,7 +42,7 @@ from fastapi.staticfiles import StaticFiles
 from src.advisor.claude_brain import AdvisorContext, ClaudeBrain
 from src.capture.adb_watchdog import AdbWatchdog, WatchdogConfig
 from src.capture.stream_reader import StreamConfig, StreamReader
-from src.engine.base_rules import Card, GameState, Phase, RuleSet, TrickEntry, suit_of
+from src.engine.base_rules import Card, GameState, Phase, RuleSet, TrickEntry, standard_deck, suit_of
 from src.engine.belief_state import BeliefState
 from src.engine.games import get_ruleset
 from src.engine.reconciler import EventType, GameEvent, StateReconciler
@@ -94,6 +94,7 @@ class BoardState:
             "active_seat": self.active_seat,
             "is_my_turn": self.is_my_turn,
             "unseen_count": self.unseen_count,
+            "unseen_cards": None,
         }
 
 
@@ -113,8 +114,24 @@ def board_from_scenario(data: dict[str, Any]) -> BoardState:
         discard_top=data.get("discard_top"),
         active_seat=data.get("active_seat"),
         is_my_turn=data.get("is_my_turn"),
-        unseen_count=data.get("unseen_count"),
     )
+
+
+def demo_unseen_cards(board: BoardState) -> list[str]:
+    """Cards not held by the local player and not on the table or discard pile."""
+    known = set(board.my_hand) | set(board.table_cards)
+    if board.discard_top:
+        known.add(board.discard_top)
+    return sorted(set(standard_deck()) - known)
+
+
+def demo_payload(board: BoardState) -> dict[str, Any]:
+    """Board payload for demo mode, with the unseen list derived from the board."""
+    unseen = demo_unseen_cards(board)
+    payload = board.to_payload()
+    payload["unseen_cards"] = unseen
+    payload["unseen_count"] = len(unseen)
+    return payload
 
 
 def parse_override(message: dict[str, Any]) -> OverrideRequest:
@@ -443,9 +460,11 @@ class LivePipeline:
     def _board_payload(self) -> dict[str, Any]:
         payload = self._board.to_payload()
         try:
-            payload["unseen_count"] = len(self._build_belief().unseen_cards())
+            unseen = sorted(self._build_belief().unseen_cards())
         except (ValueError, RuntimeError):
-            payload["unseen_count"] = None
+            unseen = None
+        payload["unseen_cards"] = unseen
+        payload["unseen_count"] = len(unseen) if unseen is not None else None
         return payload
 
     async def _refresh(self) -> None:
@@ -518,7 +537,7 @@ class DemoBoard:
     async def replace(self, board: BoardState) -> None:
         async with self._lock:
             self._board = board
-            payload = self._board.to_payload()
+            payload = demo_payload(self._board)
         await self._manager.push_board_state(payload)
 
     async def handle_client_message(self, message: dict[str, Any]) -> None:
@@ -531,7 +550,7 @@ class DemoBoard:
             return
         async with self._lock:
             apply_override(self._board, request)
-            payload = self._board.to_payload()
+            payload = demo_payload(self._board)
         await self._manager.push_board_state(payload)
 
 
@@ -543,7 +562,6 @@ DEMO_SCENARIOS: list[dict[str, Any]] = [
             "discard_top": "4H",
             "active_seat": 0,
             "is_my_turn": True,
-            "unseen_count": 31,
         },
         "solver_top": [
             {"move": "AS", "win_prob": 0.684, "ev": 1.42},
@@ -564,7 +582,6 @@ DEMO_SCENARIOS: list[dict[str, Any]] = [
             "discard_top": "6S",
             "active_seat": 2,
             "is_my_turn": True,
-            "unseen_count": 24,
         },
         "solver_top": [
             {"move": "QH", "win_prob": 0.611, "ev": 1.08},
@@ -584,7 +601,6 @@ DEMO_SCENARIOS: list[dict[str, Any]] = [
             "discard_top": None,
             "active_seat": 1,
             "is_my_turn": True,
-            "unseen_count": 18,
         },
         "solver_top": [
             {"move": "8D", "win_prob": 0.538, "ev": 0.66},
