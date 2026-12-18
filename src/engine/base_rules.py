@@ -5,8 +5,10 @@ integration) talks only to this interface, so adding a game means adding one fil
 
 Conventions:
 - A card is a string code: rank then suit letter, for example "AS", "10H", "7D".
+- A printed joker is the code "PJ". It exists only in games with uses_jokers=True.
 - A move is a string. For playing a card it is the card code. For bidding it is
-  "BID:<n>" (Callbreak). Each game documents its own move encodings.
+  "BID:<n>" (Callbreak). For Rummy it may be "DRAW_DECK", "DRAW_DISCARD",
+  "DISCARD:<card>" or "DECLARE:<card>". Each game documents its own move encodings.
 - States are immutable. apply_move returns a new state and never mutates its input.
 - evaluate returns a value in [0.0, 1.0] for the given seat's team, where 1.0 is a
   win and 0.0 is a loss.
@@ -15,10 +17,11 @@ Conventions:
 from __future__ import annotations
 
 import random
+import re
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 Card = str
 Move = str
@@ -41,6 +44,11 @@ RANK_VALUES: dict[str, int] = {
 }
 RANKS: tuple[str, ...] = tuple(RANK_VALUES)
 
+JOKER_CODE = "PJ"
+JOKER_SUIT = "P"
+JOKER_RANK = "PJ"
+JOKER_VALUE = 0
+
 
 class Phase(str, Enum):
     BIDDING = "bidding"
@@ -58,7 +66,11 @@ class TrickEntry:
 @dataclass(frozen=True)
 class GameState:
     """Immutable snapshot of a game. Hands are visible here, so this is the
-    full (omniscient) state. The belief tracker is responsible for hiding it."""
+    full (omniscient) state. The belief tracker is responsible for hiding it.
+
+    stock and discard_pile are used by draw-and-discard games such as Rummy.
+    extra holds game-specific data as (key, value) pairs; read it with get_extra().
+    """
 
     phase: Phase
     to_move: int
@@ -70,6 +82,9 @@ class GameState:
     spades_broken: bool = False
     round_number: int = 1
     cumulative_scores: tuple[float, ...] = (0.0, 0.0, 0.0, 0.0)
+    stock: tuple[Card, ...] = ()
+    discard_pile: tuple[Card, ...] = ()
+    extra: tuple[tuple[str, Any], ...] = ()
 
     def hand_of(self, seat: int) -> tuple[Card, ...]:
         return self.hands[seat]
@@ -80,27 +95,90 @@ class GameState:
     def cards_remaining(self) -> int:
         return sum(len(hand) for hand in self.hands)
 
+    def get_extra(self, key: str, default: Any = None) -> Any:
+        for name, value in self.extra:
+            if name == key:
+                return value
+        return default
+
+    def with_extra(self, key: str, value: Any) -> "GameState":
+        """Return a copy with extra[key] set to value. Does not mutate self."""
+        from dataclasses import replace
+
+        kept = tuple((name, current) for name, current in self.extra if name != key)
+        return replace(self, extra=kept + ((key, value),))
+
+
+def is_joker(card: Card) -> bool:
+    return card.strip().upper() == JOKER_CODE
+
 
 def suit_of(card: Card) -> str:
-    suit = card[-1].upper()
+    code = card.strip().upper()
+    if code == JOKER_CODE:
+        return JOKER_SUIT
+    suit = code[-1:]
     if suit not in SUITS:
         raise ValueError(f"Invalid card suit in '{card}'")
     return suit
 
 
 def rank_of(card: Card) -> str:
-    rank = card[:-1].upper()
+    code = card.strip().upper()
+    if code == JOKER_CODE:
+        return JOKER_RANK
+    rank = code[:-1]
     if rank not in RANK_VALUES:
         raise ValueError(f"Invalid card rank in '{card}'")
     return rank
 
 
 def rank_value(card: Card) -> int:
-    return RANK_VALUES[rank_of(card)]
+    code = card.strip().upper()
+    if code == JOKER_CODE:
+        return JOKER_VALUE
+    return RANK_VALUES[rank_of(code)]
 
 
-def standard_deck() -> tuple[Card, ...]:
-    return tuple(f"{rank}{suit}" for suit in SUITS for rank in RANKS)
+def validate_card(card: Card, uses_jokers: bool = False) -> Card:
+    """Return the normalized card code, or raise ValueError if it is not a valid card."""
+    code = card.strip().upper()
+    if code == JOKER_CODE:
+        if not uses_jokers:
+            raise ValueError("Printed jokers are not used in this game")
+        return code
+    if len(code) < 2:
+        raise ValueError(f"Invalid card code: {card!r}")
+    rank = code[:-1]
+    suit = code[-1]
+    if rank not in RANK_VALUES or suit not in SUITS:
+        raise ValueError(f"Invalid card code: {card!r}")
+    return code
+
+
+def card_regex(uses_jokers: bool = False) -> re.Pattern[str]:
+    """Pattern that matches a card code. Includes PJ only when uses_jokers is True."""
+    base = r"(10|[2-9JQKA])[SHDC]"
+    if uses_jokers:
+        return re.compile(rf"^(?:{base}|{JOKER_CODE})$")
+    return re.compile(rf"^{base}$")
+
+
+def standard_deck(
+    ranks: Sequence[str] = RANKS,
+    copies: int = 1,
+    include_jokers: int = 0,
+) -> tuple[Card, ...]:
+    """Build a deck from the given ranks, repeated `copies` times, plus printed jokers."""
+    if copies < 1:
+        raise ValueError("copies must be at least 1")
+    if include_jokers < 0:
+        raise ValueError("include_jokers must not be negative")
+    cards: list[Card] = [
+        f"{rank}{suit}" for _ in range(copies) for suit in SUITS for rank in ranks
+    ]
+    cards.extend([JOKER_CODE] * include_jokers)
+    return tuple(cards)
 
 
 def deal_hands(
@@ -129,6 +207,11 @@ class RuleSet(ABC):
     name: str = ""
     seat_count: int = 4
     hand_size: int = 13
+    max_hand_size: int = 13
+    deck_copies: int = 1
+    ranks: tuple[str, ...] = RANKS
+    uses_jokers: bool = False
+    joker_count: int = 0
 
     @abstractmethod
     def deck(self) -> tuple[Card, ...]:
@@ -166,6 +249,18 @@ class RuleSet(ABC):
         Only facts that follow from this single move are returned. The belief
         tracker accumulates them across the whole game.
         """
+
+    def build_deck(self) -> tuple[Card, ...]:
+        """Standard deck for this game's settings: ranks, copies, and jokers."""
+        jokers = self.joker_count if self.uses_jokers else 0
+        return standard_deck(ranks=self.ranks, copies=self.deck_copies, include_jokers=jokers)
+
+    def validate_card(self, card: Card) -> Card:
+        """Normalize a card code and check it belongs to this game."""
+        code = validate_card(card, self.uses_jokers)
+        if code != JOKER_CODE and rank_of(code) not in self.ranks:
+            raise ValueError(f"{code} is not used in {self.name}")
+        return code
 
     def team_of(self, seat: int) -> int:
         """Team index for a seat. Individual games use the seat itself."""
@@ -213,13 +308,19 @@ __all__ = [
     "SUITS",
     "RANK_VALUES",
     "RANKS",
+    "JOKER_CODE",
+    "JOKER_SUIT",
+    "JOKER_RANK",
     "Phase",
     "TrickEntry",
     "GameState",
     "RuleSet",
+    "is_joker",
     "suit_of",
     "rank_of",
     "rank_value",
+    "validate_card",
+    "card_regex",
     "standard_deck",
     "deal_hands",
 ]
