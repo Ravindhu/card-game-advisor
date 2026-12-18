@@ -7,10 +7,15 @@ discrete game events:
 - Hash gate: states whose canonical SHA-256 digest matches the confirmed state
   are discarded immediately.
 - Hard snap: a confirmed state that breaks game invariants (for example, a card
-  appearing in two zones) replaces the confirmed state without emitting events.
+  appearing more times than the deck allows) replaces the confirmed state without
+  emitting events.
 - Low confidence: readings below MIN_CONFIDENCE never confirm a state; a
   LOW_CONFIDENCE event fires once a low-confidence stretch lasts long enough to
   justify the vision fallback.
+
+Game limits are configurable. Single-deck games keep max_copies=1 and
+max_hand_cards=13. Double-deck games such as Rummy use max_copies=2 and
+max_hand_cards=14 to allow a hand after a draw.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections import Counter
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional
@@ -30,7 +36,8 @@ REQUIRED_CONSECUTIVE_FRAMES = 2
 MAX_FRAME_GAP_MS = 500
 MIN_CONFIDENCE = 0.80
 LOW_CONFIDENCE_HOLD_MS = 1500
-MAX_HAND_CARDS = 13
+DEFAULT_MAX_COPIES = 1
+DEFAULT_MAX_HAND_CARDS = 13
 MAX_TABLE_CARDS = 8
 
 
@@ -78,20 +85,32 @@ def state_digest(state: ObservedState) -> str:
     return hashlib.sha256(canonical_json(state).encode("utf-8")).hexdigest()
 
 
-def find_invariant_violation(state: ObservedState) -> Optional[str]:
-    """Return a description of the first broken game invariant, or None."""
+def find_invariant_violation(
+    state: ObservedState,
+    max_copies: int = DEFAULT_MAX_COPIES,
+    max_hand_cards: int = DEFAULT_MAX_HAND_CARDS,
+) -> Optional[str]:
+    """Return a description of the first broken game invariant, or None.
+
+    A card may appear up to max_copies times across all zones. The hand may hold up
+    to max_hand_cards cards.
+    """
+    if max_copies < 1:
+        raise ValueError("max_copies must be at least 1")
+    if max_hand_cards < 1:
+        raise ValueError("max_hand_cards must be at least 1")
+
     cards = list(state.my_hand) + list(state.table_cards)
     if state.discard_top is not None:
         cards.append(state.discard_top)
 
-    seen: set[str] = set()
-    for card in cards:
-        if card in seen:
-            return f"duplicate card {card} across zones"
-        seen.add(card)
+    counts = Counter(cards)
+    for card, count in counts.items():
+        if count > max_copies:
+            return f"card {card} appears {count} times (max {max_copies})"
 
-    if len(state.my_hand) > MAX_HAND_CARDS:
-        return f"hand has {len(state.my_hand)} cards (max {MAX_HAND_CARDS})"
+    if len(state.my_hand) > max_hand_cards:
+        return f"hand has {len(state.my_hand)} cards (max {max_hand_cards})"
     if len(state.table_cards) > MAX_TABLE_CARDS:
         return f"table has {len(state.table_cards)} cards (max {MAX_TABLE_CARDS})"
     return None
@@ -106,13 +125,21 @@ class StateReconciler:
         max_frame_gap_ms: int = MAX_FRAME_GAP_MS,
         min_confidence: float = MIN_CONFIDENCE,
         low_confidence_hold_ms: int = LOW_CONFIDENCE_HOLD_MS,
+        max_copies: int = DEFAULT_MAX_COPIES,
+        max_hand_cards: int = DEFAULT_MAX_HAND_CARDS,
     ) -> None:
         if required_consecutive < 1:
             raise ValueError("required_consecutive must be at least 1")
+        if max_copies < 1:
+            raise ValueError("max_copies must be at least 1")
+        if max_hand_cards < 1:
+            raise ValueError("max_hand_cards must be at least 1")
         self._required = required_consecutive
         self._max_gap_ms = max_frame_gap_ms
         self._min_confidence = min_confidence
         self._low_hold_ms = low_confidence_hold_ms
+        self._max_copies = max_copies
+        self._max_hand_cards = max_hand_cards
 
         self._confirmed: Optional[ObservedState] = None
         self._confirmed_digest: Optional[str] = None
@@ -129,8 +156,30 @@ class StateReconciler:
     def confirmed_state(self) -> Optional[ObservedState]:
         return self._confirmed
 
+    @property
+    def max_copies(self) -> int:
+        return self._max_copies
+
+    @property
+    def max_hand_cards(self) -> int:
+        return self._max_hand_cards
+
+    def configure_limits(self, max_copies: int, max_hand_cards: int) -> None:
+        """Change the game limits at runtime, for example when the game is switched.
+
+        Clears any confirmed state and candidate so that the next readings are
+        judged against the new limits.
+        """
+        if max_copies < 1:
+            raise ValueError("max_copies must be at least 1")
+        if max_hand_cards < 1:
+            raise ValueError("max_hand_cards must be at least 1")
+        self._max_copies = max_copies
+        self._max_hand_cards = max_hand_cards
+        self.reset()
+
     def reset(self) -> None:
-        """Forget everything. Call after a stream restart or a manual reset."""
+        """Forget everything. Call after a stream restart, a game switch, or a manual reset."""
         self._confirmed = None
         self._confirmed_digest = None
         self._clear_candidate()
@@ -226,7 +275,11 @@ class StateReconciler:
                 )
             ]
 
-        violation = find_invariant_violation(state)
+        violation = find_invariant_violation(
+            state,
+            max_copies=self._max_copies,
+            max_hand_cards=self._max_hand_cards,
+        )
         if violation is not None:
             logger.warning("Hard state snap: %s", violation)
             self._set_confirmed(state, digest)
@@ -310,4 +363,6 @@ __all__ = [
     "state_digest",
     "find_invariant_violation",
     "diff_events",
+    "DEFAULT_MAX_COPIES",
+    "DEFAULT_MAX_HAND_CARDS",
 ]
