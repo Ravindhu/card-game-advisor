@@ -10,9 +10,16 @@ Live pipeline, per frame:
 3. On LOW_CONFIDENCE, run ClaudeVision in the background. Its readings go back
    through the reconciler.
 4. On confirmed changes, update the public game state, the voids, and the BeliefState,
-   then push board_state, including the exact list of unseen cards.
+   then push board_state, including the unseen card list with copy counts.
 5. On the local player's turn, run the solver in a thread (push solver_top), then ask
    ClaudeBrain for advice (push claude_advice). A board change cancels stale work.
+
+Rummy has no tricks. Its discards are recorded as known cards, and its decision state
+is built from the hand, the discard top and the unseen stock.
+
+The dashboard can switch games at any time with a switch_game message. The switch
+replaces the ruleset, solver and reconciler limits, clears the tracked state, and
+pushes a game message with the new game's layout.
 
 Manual overrides from the dashboard can also save the corresponding card corner as a
 template and reload the template bank, so a correction improves later recognition.
@@ -27,6 +34,7 @@ import os
 import random
 import re
 import time
+from collections import Counter
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -42,9 +50,19 @@ from fastapi.staticfiles import StaticFiles
 from src.advisor.claude_brain import AdvisorContext, ClaudeBrain
 from src.capture.adb_watchdog import AdbWatchdog, WatchdogConfig
 from src.capture.stream_reader import StreamConfig, StreamReader
-from src.engine.base_rules import Card, GameState, Phase, RuleSet, TrickEntry, standard_deck, suit_of
+from src.engine.base_rules import (
+    SUITS,
+    Card,
+    GameState,
+    Phase,
+    RuleSet,
+    TrickEntry,
+    standard_deck,
+    suit_of,
+)
 from src.engine.belief_state import BeliefState
-from src.engine.games import get_ruleset
+from src.engine.games import available_games, get_ruleset
+from src.engine.games.rummy import DRAWN_KEY, PICKED_KEY
 from src.engine.reconciler import EventType, GameEvent, StateReconciler
 from src.server.ws_manager import (
     CLIENT_MSG_MANUAL_OVERRIDE,
@@ -59,11 +77,22 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = PROJECT_ROOT / "src" / "server" / "static"
 INDEX_PATH = STATIC_DIR / "index.html"
 
-CARD_PATTERN = re.compile(r"^(10|[2-9JQKA])[SHDC]$")
+CARD_PATTERN = re.compile(r"^(?:(10|[2-9JQKA])[SHDC]|PJ)$")
 OVERRIDE_ACTIONS = ("set", "remove")
 OVERRIDE_ZONES = ("my_hand", "table_cards", "discard_top")
 ZONE_TO_REGION = {"my_hand": "hand", "table_cards": "table", "discard_top": "discard"}
 MAX_SLOT_INDEX = 12
+
+CLIENT_MSG_SWITCH_GAME = "switch_game"
+MSG_GAME = "game"
+RUMMY_NAME = "rummy"
+
+GAME_LABELS: dict[str, str] = {
+    "callbreak": "Callbreak",
+    "spades": "Partnership Spades",
+    "29": "28/29 (Twenty-Nine)",
+    "rummy": "13-Card Indian Rummy",
+}
 
 DEFAULT_MY_SEAT = 0
 POLL_INTERVAL_S = 1.0 / 15.0
@@ -105,6 +134,23 @@ class OverrideRequest:
     card: Optional[str]
     slot_index: Optional[int]
     save_template: bool
+
+
+def game_info(ruleset: RuleSet) -> dict[str, Any]:
+    """Layout and rules summary the dashboard needs to draw the matrix."""
+    return {
+        "name": ruleset.name,
+        "label": GAME_LABELS.get(ruleset.name, ruleset.name),
+        "ranks": list(ruleset.ranks),
+        "suits": list(SUITS),
+        "deck_copies": ruleset.deck_copies,
+        "deck_size": len(ruleset.deck()),
+        "hand_size": ruleset.hand_size,
+        "max_hand_size": ruleset.max_hand_size,
+        "uses_jokers": ruleset.uses_jokers,
+        "joker_count": ruleset.joker_count if ruleset.uses_jokers else 0,
+        "games": list(available_games()),
+    }
 
 
 def board_from_scenario(data: dict[str, Any]) -> BoardState:
@@ -166,6 +212,15 @@ def parse_override(message: dict[str, Any]) -> OverrideRequest:
         slot_index=slot_index,
         save_template=bool(message.get("save_template", False)),
     )
+
+
+def parse_switch_game(message: dict[str, Any]) -> str:
+    name = str(message.get("game", "")).strip().lower()
+    if name not in available_games():
+        raise ValueError(
+            f"Unknown game '{name}'. Supported games: {', '.join(available_games())}"
+        )
+    return name
 
 
 def apply_override(board: BoardState, request: OverrideRequest) -> None:
@@ -259,6 +314,7 @@ class LivePipeline:
         self._vision = vision
         self._brain = brain
         self._solver = solver
+        self._budget_ms = solver.budget_ms
         self._my_seat = my_seat
 
         self._board = BoardState()
@@ -271,6 +327,20 @@ class LivePipeline:
         self._vision_tasks: set[asyncio.Task[None]] = set()
         self._last_seq = -1
         self._last_confirmed: Optional[ObservedState] = None
+
+    @property
+    def ruleset(self) -> RuleSet:
+        return self._ruleset
+
+    @property
+    def _is_rummy(self) -> bool:
+        return self._ruleset.name == RUMMY_NAME
+
+    async def announce(self) -> None:
+        """Send the active game and the current board to newly started clients."""
+        await self._push_game_state()
+        async with self._lock:
+            await self._manager.push_board_state(self._board_payload())
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -286,14 +356,25 @@ class LivePipeline:
 
     async def shutdown(self) -> None:
         self._cancel_decision()
-        for task in list(self._vision_tasks):
-            task.cancel()
+        self._cancel_vision()
         if self._vision_tasks:
             await asyncio.gather(*self._vision_tasks, return_exceptions=True)
 
     async def handle_client_message(self, message: dict[str, Any]) -> None:
-        if message.get("type") != CLIENT_MSG_MANUAL_OVERRIDE:
+        kind = message.get("type")
+
+        if kind == CLIENT_MSG_SWITCH_GAME:
+            try:
+                name = parse_switch_game(message)
+            except ValueError as exc:
+                await self._manager.push_status("error", str(exc))
+                return
+            await self._switch_game(name)
             return
+
+        if kind != CLIENT_MSG_MANUAL_OVERRIDE:
+            return
+
         try:
             request = parse_override(message)
         except ValueError as exc:
@@ -310,6 +391,43 @@ class LivePipeline:
                 await self._save_template(request)
             apply_override(self._board, request)
             await self._refresh()
+
+    async def _switch_game(self, name: str) -> None:
+        try:
+            ruleset = get_ruleset(name)
+        except ValueError as exc:
+            await self._manager.push_status("error", str(exc))
+            return
+
+        async with self._lock:
+            if ruleset.name == self._ruleset.name:
+                await self._push_game_state()
+                return
+
+            logger.info("Switching game: %s -> %s", self._ruleset.name, ruleset.name)
+            self._cancel_decision()
+            self._cancel_vision()
+
+            self._ruleset = ruleset
+            self._solver = ISMCTSSolver(ruleset, budget_ms=self._budget_ms)
+            self._reconciler.configure_limits(ruleset.deck_copies, ruleset.max_hand_size)
+            self._detector.reset()
+
+            self._board = BoardState()
+            self._public = fresh_public_state(ruleset, self._my_seat)
+            self._played = []
+            self._voids = {}
+            self._last_confirmed = None
+            self._version += 1
+
+            await self._push_game_state()
+            await self._manager.push_status(
+                "game_switched", f"Now playing {GAME_LABELS.get(ruleset.name, ruleset.name)}"
+            )
+            await self._manager.push_board_state(self._board_payload())
+
+    async def _push_game_state(self) -> None:
+        await self._manager.broadcast(MSG_GAME, game_info(self._ruleset))
 
     async def _save_template(self, request: OverrideRequest) -> None:
         region = ZONE_TO_REGION[request.zone]
@@ -369,10 +487,16 @@ class LivePipeline:
         self._vision_tasks.add(task)
         task.add_done_callback(self._vision_tasks.discard)
 
+    def _cancel_vision(self) -> None:
+        for task in list(self._vision_tasks):
+            task.cancel()
+
     async def _handle_events(self, events: list[GameEvent], image: np.ndarray) -> None:
         for event in events:
             if event.type == EventType.CARD_PLAYED:
                 self._on_card_played(event)
+            elif event.type == EventType.DISCARD_CHANGED and self._is_rummy:
+                self._on_discard_changed(event)
             elif event.type == EventType.TURN_CHANGED:
                 self._on_turn_changed(event)
             elif event.type in (EventType.STATE_INITIALIZED, EventType.STATE_SNAPPED):
@@ -392,9 +516,14 @@ class LivePipeline:
     def _on_card_played(self, event: GameEvent) -> None:
         card = str(event.payload["card"])
         seat = event.payload.get("seat")
-        public = self._public
         if seat is None:
-            seat = public.to_move
+            seat = self._public.to_move
+
+        if self._is_rummy:
+            self._record_known(card, int(seat))
+            return
+
+        public = self._public
         if public.to_move != seat:
             public = replace(public, to_move=seat)
 
@@ -412,6 +541,22 @@ class LivePipeline:
 
         if len(self._played) >= len(self._ruleset.deck()):
             self._reset_tracking()
+
+    def _on_discard_changed(self, event: GameEvent) -> None:
+        """Rummy: a new discard top is a card that has left the stock and is now known."""
+        card = event.payload.get("to")
+        if card:
+            self._record_known(str(card), self._public.to_move)
+
+    def _record_known(self, card: Card, seat: int) -> None:
+        """Remember a card that is visible on the table. Copies are limited by the deck."""
+        code = card.strip().upper()
+        seen = sum(1 for _, played in self._played if played == code)
+        seen += self._board.my_hand.count(code)
+        if seen >= self._ruleset.deck_copies:
+            logger.debug("Ignoring extra sighting of %s", code)
+            return
+        self._played.append((seat, code))
 
     def _on_turn_changed(self, event: GameEvent) -> None:
         to_seat = event.payload.get("to_seat")
@@ -437,7 +582,39 @@ class LivePipeline:
             unseen_count=None,
         )
 
+    def _rummy_public(self) -> GameState:
+        """Rummy state for the belief. The hidden stock and opponent hands are filled in
+        by determinize()."""
+        seats = self._ruleset.seat_count
+        discard = (self._board.discard_top,) if self._board.discard_top else ()
+        drawn = len(self._board.my_hand) > self._ruleset.hand_size
+        return GameState(
+            phase=Phase.PLAYING,
+            to_move=self._my_seat,
+            hands=((),) * seats,
+            trick=(),
+            trick_leader=self._my_seat,
+            tricks_taken=(0,) * seats,
+            bids=(None,) * seats,
+            spades_broken=False,
+            round_number=1,
+            cumulative_scores=(0.0,) * seats,
+            stock=(),
+            discard_pile=discard,
+            extra=((DRAWN_KEY, drawn), (PICKED_KEY, None)),
+        )
+
     def _build_belief(self) -> BeliefState:
+        if self._is_rummy:
+            return BeliefState(
+                self._ruleset,
+                self._my_seat,
+                self._board.my_hand,
+                self._rummy_public(),
+                self._played,
+                hidden_stock=True,
+            )
+
         public = replace(self._public, to_move=self._my_seat)
         belief = BeliefState(
             self._ruleset,
@@ -457,14 +634,25 @@ class LivePipeline:
             for seat in range(self._ruleset.seat_count)
         )
 
+    def _unseen_cards(self) -> list[str]:
+        """Deck cards not in my hand or already played, with copy counts.
+
+        Counted as a multiset, so two-deck games such as Rummy show each copy.
+        """
+        remaining = Counter(self._ruleset.deck())
+        remaining.subtract(Counter(self._board.my_hand))
+        remaining.subtract(Counter(card for _, card in self._played))
+        cards: list[str] = []
+        for card, count in remaining.items():
+            if count > 0:
+                cards.extend([card] * count)
+        return sorted(cards)
+
     def _board_payload(self) -> dict[str, Any]:
         payload = self._board.to_payload()
-        try:
-            unseen = sorted(self._build_belief().unseen_cards())
-        except (ValueError, RuntimeError):
-            unseen = None
+        unseen = self._unseen_cards()
         payload["unseen_cards"] = unseen
-        payload["unseen_count"] = len(unseen) if unseen is not None else None
+        payload["unseen_count"] = len(unseen)
         return payload
 
     async def _refresh(self) -> None:
@@ -485,7 +673,14 @@ class LivePipeline:
     async def _decide(self, version: int) -> None:
         try:
             belief = self._build_belief()
-            local = replace(belief.public_state, hands=self._local_hands())
+            if self._is_rummy:
+                local = replace(
+                    belief.public_state,
+                    hands=self._local_hands(),
+                    stock=tuple(self._unseen_cards()),
+                )
+            else:
+                local = replace(belief.public_state, hands=self._local_hands())
             legal = self._ruleset.legal_moves(local)
         except (ValueError, RuntimeError) as exc:
             await self._pause(str(exc))
@@ -541,7 +736,16 @@ class DemoBoard:
         await self._manager.push_board_state(payload)
 
     async def handle_client_message(self, message: dict[str, Any]) -> None:
-        if message.get("type") != CLIENT_MSG_MANUAL_OVERRIDE:
+        kind = message.get("type")
+
+        if kind == CLIENT_MSG_SWITCH_GAME:
+            await self._manager.push_status(
+                "error",
+                "Game switching works in live mode. Restart without --demo to use it.",
+            )
+            return
+
+        if kind != CLIENT_MSG_MANUAL_OVERRIDE:
             return
         try:
             request = parse_override(message)
@@ -621,6 +825,7 @@ async def run_demo(
     demo_board: DemoBoard,
     stop: asyncio.Event,
 ) -> None:
+    await manager.broadcast(MSG_GAME, game_info(get_ruleset("callbreak")))
     await manager.push_status("demo", "Showing sample data; no phone is connected")
     index = 0
     while not stop.is_set():
@@ -724,7 +929,10 @@ def create_app(demo: bool) -> FastAPI:
                 reader.restart,
             )
             detector = CardDetector.from_disk()
-            reconciler = StateReconciler()
+            reconciler = StateReconciler(
+                max_copies=ruleset.deck_copies,
+                max_hand_cards=ruleset.max_hand_size,
+            )
             vision = ClaudeVision()
             brain = ClaudeBrain.from_env()
             solver = ISMCTSSolver(ruleset, budget_ms=budget_ms)
@@ -741,6 +949,7 @@ def create_app(demo: bool) -> FastAPI:
                 my_seat=my_seat,
             )
             router.handler = pipeline.handle_client_message
+            await pipeline.announce()
 
             try:
                 await asyncio.to_thread(reader.start)
