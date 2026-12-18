@@ -13,6 +13,7 @@
     --panel: #ffffff;
     --border: #d7dce2;
     --accent: #1f6feb;
+    --accent-tint: #dbe9ff;
     --good: #1a7f37;
     --good-bg: #dafbe1;
     --warn: #7d4e00;
@@ -24,13 +25,14 @@
     --bar: #d0d7de;
   }
   @media (prefers-color-scheme: dark) {
-    :root {
+    :root:not([data-theme="light"]) {
       --bg: #0f1214;
       --fg: #e6e9ec;
       --muted: #9aa4ad;
       --panel: #171b1f;
       --border: #2c333a;
       --accent: #58a6ff;
+      --accent-tint: #15304f;
       --good: #3fb950;
       --good-bg: #0f2d1a;
       --warn: #e3b341;
@@ -41,6 +43,24 @@
       --black-suit: #e6e9ec;
       --bar: #2c333a;
     }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f1214;
+    --fg: #e6e9ec;
+    --muted: #9aa4ad;
+    --panel: #171b1f;
+    --border: #2c333a;
+    --accent: #58a6ff;
+    --accent-tint: #15304f;
+    --good: #3fb950;
+    --good-bg: #0f2d1a;
+    --warn: #e3b341;
+    --warn-bg: #2d2410;
+    --bad: #ff7b72;
+    --bad-bg: #3a1614;
+    --red-suit: #ff7b72;
+    --black-suit: #e6e9ec;
+    --bar: #2c333a;
   }
 
   * { box-sizing: border-box; }
@@ -89,6 +109,7 @@
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 16px;
+    min-width: 0;
   }
   .row { margin-bottom: 14px; }
   .label { color: var(--muted); font-size: 13px; margin-bottom: 4px; }
@@ -112,6 +133,65 @@
 
   .stat-row { display: flex; gap: 18px; flex-wrap: wrap; }
   .stat .value { font-size: 22px; font-weight: 600; }
+
+  .matrix-block { margin-top: 18px; }
+  .matrix-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+  .matrix-head h2 { margin: 0; }
+  #matrix-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .matrix { width: 100%; border-collapse: separate; border-spacing: 3px; table-layout: fixed; }
+  .matrix th.suit-row {
+    width: 24px;
+    padding: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--black-suit);
+    text-align: center;
+  }
+  .matrix th.suit-row.red { color: var(--red-suit); }
+  .matrix td { padding: 0; }
+  .cell {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 26px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg);
+    user-select: none;
+  }
+  .cell.red { color: var(--red-suit); }
+  .cell[data-state="unseen"] {
+    background: var(--accent-tint);
+    border-color: var(--accent);
+  }
+  .cell[data-state="seen"] {
+    color: var(--muted);
+    opacity: .45;
+    text-decoration: line-through;
+  }
+  .cell[data-state="seen"].red { color: var(--muted); }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin: 10px 0 0;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .swatch {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+  }
+  .swatch.unseen { background: var(--accent-tint); border-color: var(--accent); }
+  .swatch.seen { background: var(--bg); opacity: .45; }
 
   ol.moves { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   ol.moves li {
@@ -212,6 +292,26 @@
         <div id="unseen" class="value">–</div>
       </div>
     </div>
+
+    <div class="matrix-block">
+      <div class="matrix-head">
+        <h2 id="matrix-title">Remaining cards</h2>
+        <span id="matrix-count">Unseen: –</span>
+      </div>
+      <table class="matrix" aria-labelledby="matrix-title">
+        <thead>
+          <tr>
+            <th scope="col" class="sr-only" style="width:24px"><span class="sr-only">Suit</span></th>
+            <th scope="col" class="sr-only"></th>
+          </tr>
+        </thead>
+        <tbody id="matrix-body"></tbody>
+      </table>
+      <div class="legend">
+        <span><i class="swatch unseen" aria-hidden="true"></i>Unseen (may be in an opponent's hand)</span>
+        <span><i class="swatch seen" aria-hidden="true"></i>Played or in my hand</span>
+      </div>
+    </div>
   </section>
 
   <section aria-labelledby="solver-title">
@@ -270,6 +370,8 @@
 
   const SUIT_SYMBOL = { S: "♠", H: "♥", D: "♦", C: "♣" };
   const SUIT_NAME = { S: "spades", H: "hearts", D: "diamonds", C: "clubs" };
+  const SUIT_ORDER = ["S", "H", "D", "C"];
+  const RANK_ORDER = ["A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "2"];
   const RED_SUITS = new Set(["H", "D"]);
   const CARD_PATTERN = /^(10|[2-9JQKA])[SHDC]$/;
   const ZONE_LABELS = { my_hand: "My hand", table_cards: "Table", discard_top: "Discard top" };
@@ -285,6 +387,8 @@
     seat: document.getElementById("seat"),
     turn: document.getElementById("turn"),
     unseen: document.getElementById("unseen"),
+    matrixBody: document.getElementById("matrix-body"),
+    matrixCount: document.getElementById("matrix-count"),
     solverEmpty: document.getElementById("solver-empty"),
     moves: document.getElementById("moves"),
     advice: document.getElementById("advice"),
@@ -301,6 +405,9 @@
   let socket = null;
   let retryDelayMs = 1000;
   const MAX_RETRY_DELAY_MS = 10000;
+
+  /* Matrix cells keyed by card code, for example "AS" or "10H". */
+  const matrixCells = new Map();
 
   function setConnection(state, text) {
     el.conn.className = "badge " + state;
@@ -345,6 +452,71 @@
     list.forEach((code) => container.appendChild(cardElement(String(code))));
   }
 
+  /* Builds the 4 x 13 grid once. Cell states are updated later by renderMatrix(). */
+  function buildMatrix() {
+    el.matrixBody.replaceChildren();
+    matrixCells.clear();
+
+    SUIT_ORDER.forEach((suit) => {
+      const isRed = RED_SUITS.has(suit);
+      const tr = document.createElement("tr");
+
+      const header = document.createElement("th");
+      header.scope = "row";
+      header.className = "suit-row" + (isRed ? " red" : "");
+      header.textContent = SUIT_SYMBOL[suit];
+      header.setAttribute("aria-label", SUIT_NAME[suit]);
+      tr.appendChild(header);
+
+      RANK_ORDER.forEach((rank) => {
+        const code = rank + suit;
+        const td = document.createElement("td");
+        const cell = document.createElement("span");
+        cell.className = "cell" + (isRed ? " red" : "");
+        cell.dataset.code = code;
+        cell.dataset.state = "unknown";
+        cell.textContent = rank;
+        cell.setAttribute("aria-label", cellLabel(rank, suit, "unknown"));
+        td.appendChild(cell);
+        tr.appendChild(td);
+        matrixCells.set(code, cell);
+      });
+
+      el.matrixBody.appendChild(tr);
+    });
+  }
+
+  function cellLabel(rank, suit, state) {
+    const description = {
+      unseen: "unseen, may be in an opponent's hand",
+      seen: "played or in my hand",
+      unknown: "status unknown",
+    }[state];
+    return rank + " of " + SUIT_NAME[suit] + ", " + description;
+  }
+
+  /* unseen: array of card codes still unseen, or null when the board is not known yet. */
+  function renderMatrix(unseen) {
+    if (!Array.isArray(unseen)) {
+      matrixCells.forEach((cell, code) => {
+        cell.dataset.state = "unknown";
+        cell.setAttribute("aria-label", cellLabel(code.slice(0, -1), code.slice(-1), "unknown"));
+      });
+      el.matrixCount.textContent = "Unseen: –";
+      return;
+    }
+
+    const unseenSet = new Set(unseen.map((code) => String(code).trim().toUpperCase()));
+    let count = 0;
+    matrixCells.forEach((cell, code) => {
+      const state = unseenSet.has(code) ? "unseen" : "seen";
+      if (state === "unseen") count += 1;
+      cell.dataset.state = state;
+      cell.setAttribute("aria-label", cellLabel(code.slice(0, -1), code.slice(-1), state));
+    });
+    el.matrixCount.textContent = "Unseen: " + count + " of " + matrixCells.size;
+  }
+
   function renderBoard(p) {
     renderCards(el.hand, p.my_hand, "No cards");
     renderCards(el.table, p.table_cards, "Empty");
@@ -354,6 +526,7 @@
     el.turn.textContent = p.is_my_turn === true ? "Yes" : p.is_my_turn === false ? "No" : "–";
     el.unseen.textContent = p.unseen_count !== undefined && p.unseen_count !== null
       ? String(p.unseen_count) : "–";
+    renderMatrix(Array.isArray(p.unseen_cards) ? p.unseen_cards : null);
   }
 
   function renderSolver(p) {
@@ -602,6 +775,8 @@
   renderCards(el.hand, [], "No cards");
   renderCards(el.table, [], "Empty");
   renderCards(el.discard, [], "None");
+  buildMatrix();
+  renderMatrix(null);
   connect();
 })();
 </script>
