@@ -485,7 +485,7 @@
     switch (envelope.type) {
       case "game": applyGame(payload); break;
       case "board_state": applyBoard(payload); break;
-      case "solver_top": renderSolver(Array.isArray(payload) ? payload : (payload.top_3 ?? [])); break;
+      case "solver_top": renderSolver(Array.isArray(payload) ? payload : (payload.top_moves ?? payload.top_3 ?? [])); break;
       case "claude_advice": renderAdvice(payload); break;
       case "status": applyStatus(payload); break;
       default: break;
